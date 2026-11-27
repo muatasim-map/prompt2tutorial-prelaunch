@@ -21,7 +21,7 @@ def _env_int(name, default):
 
 from ffmpeg_utils import FFMPEG_BIN, FFPROBE_BIN, FFmpegError, concat_audio
 from media_paths import CACHE_VERSION, TTS_CACHE_DIR
-from language_config import edge_prosody_for_language, normalize_language, voice_for_language
+from language_config import edge_prosody_for_language, fallback_voice_for_language, normalize_language, voice_for_language
 
 
 def get_audio_duration(audio_path):
@@ -136,6 +136,7 @@ class EdgeTTSProvider(TTSProvider):
     def __init__(self, voice="auto", rate=None, language="en"):
         self.voice = voice or "auto"
         self.language = normalize_language(language)
+        self.last_error = None
         # Fallback rate configuration from env if not provided
         self.rate = rate or os.getenv("EDGE_TTS_RATE", "+0%")
         self.prosody = edge_prosody_for_language(self.language)
@@ -150,6 +151,7 @@ class EdgeTTSProvider(TTSProvider):
         }
 
     def generate_fragment(self, text, index, output_dir="media/audio_fragments"):
+        self.last_error = None
         try:
             os.makedirs(output_dir, exist_ok=True)
             audio_path = os.path.join(output_dir, f"fragment_{index}.mp3")
@@ -158,18 +160,33 @@ class EdgeTTSProvider(TTSProvider):
             # from the topic or narration text.
             resolved_voice = voice_for_language(self.language)
                 
-            print(f"  Generating Edge TTS fragment {index} (voice: {resolved_voice}, rate: {self.rate})...")
-            print(f"    Text preview: {text[:80]}...")
-            
-            asyncio.run(generate_edge_tts_fragment_async(
-                text,
-                audio_path,
-                resolved_voice,
-                self.rate,
-                volume=self.prosody["volume"],
-                pitch=self.prosody["pitch"],
-            ))
-            
+            voices = [resolved_voice]
+            fallback_voice = fallback_voice_for_language(self.language)
+            if fallback_voice:
+                voices.append(fallback_voice)
+
+            for attempt, voice_id in enumerate(voices):
+                print(f"  Generating Edge TTS fragment {index} (voice: {voice_id}, rate: {self.rate})...")
+                print(f"    Text preview: {text[:80]}...")
+                try:
+                    asyncio.run(generate_edge_tts_fragment_async(
+                        text,
+                        audio_path,
+                        voice_id,
+                        self.rate,
+                        volume=self.prosody["volume"],
+                        pitch=self.prosody["pitch"],
+                    ))
+                    if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+                        raise RuntimeError("Edge TTS returned an empty audio file")
+                    if attempt:
+                        print(f"  [WARNING] Edge voice {resolved_voice} gave no audio; used {voice_id}.")
+                    break
+                except Exception as voice_error:
+                    if attempt == len(voices) - 1:
+                        raise
+                    print(f"  [WARNING] Edge voice {voice_id} failed ({type(voice_error).__name__}); trying {voices[attempt + 1]}.")
+
             duration = get_audio_duration(audio_path)
             if duration:
                 print(f"  [OK] Edge TTS fragment saved: {audio_path} (duration: {duration:.2f}s)")
@@ -191,7 +208,10 @@ class EdgeTTSProvider(TTSProvider):
                 
             return audio_path, duration
         except Exception as e:
-            print(f"  [ERROR] Edge TTS fragment generation failed: {e}")
+            # Strip URLs, which may contain provider credentials or request tokens.
+            detail = re.sub(r"https?://\S+", "<provider URL>", str(e))
+            self.last_error = f"{type(e).__name__}: {detail}"[:500]
+            print(f"  [ERROR] Edge TTS fragment generation failed: {self.last_error}")
             return None, None
 
 
@@ -229,13 +249,20 @@ class CachingTTSProvider(TTSProvider):
 
     def generate_fragment(self, text, index, output_dir="media/audio_fragments", bypass_cache=False, status_callback=None, total_scenes=1):
         words = len((text or '').split())
+        def report_failure(result):
+            if not result[0] and status_callback:
+                detail = getattr(self.provider, "last_error", None)
+                if detail:
+                    status_callback(progress=30 + (index / total_scenes) * 10,
+                                    message=f"[ERR] [TTS] Scene {index}/{total_scenes}: {detail}")
+            return result
         if not self.cache_enabled or bypass_cache:
             if bypass_cache:
                 print(f"  [CACHE BYPASS] Forcing regeneration for scene {index}")
             if status_callback:
                 progress = 30 + (index / total_scenes) * 10
                 status_callback(progress=progress, message=f"[INFO] [TTS] Scene {index}/{total_scenes}: Synthesizing neural audio ({words} words)...")
-            return self.provider.generate_fragment(text, index, output_dir)
+            return report_failure(self.provider.generate_fragment(text, index, output_dir))
             
         # Generate content-based cache key (includes cache version so bumping
         # CACHE_VERSION transparently invalidates stale entries).
@@ -296,7 +323,7 @@ class CachingTTSProvider(TTSProvider):
             except Exception as e:
                 print(f"  [WARNING] Failed to write cache: {e}")
                 
-        return audio_path, duration
+        return report_failure((audio_path, duration))
 
 
 def generate_audio_fragment(client, text, index, output_dir="media/audio_fragments", tts_provider=None, tts_model="tts-1", voice="alloy", tts_voice=None, tts_rate=None, bypass_cache=False, status_callback=None, total_scenes=1, language="en"):

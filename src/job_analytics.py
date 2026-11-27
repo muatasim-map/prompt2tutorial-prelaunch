@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from config import calculate_llm_cost, calculate_tts_cost
+from config import calculate_llm_cost_or_none, calculate_tts_cost
 from media_paths import JobWorkspace
 
 
@@ -54,6 +54,8 @@ def aggregate_cost_report(job_id: str, scene_count: int) -> dict:
     """
     report = {
         "total_cost_usd": 0.0,
+        "cost_complete": True,
+        "cost_unknown_models": [],
         "total_input_tokens": 0,
         "total_output_tokens": 0,
         "total_tts_characters": 0,
@@ -107,13 +109,17 @@ def aggregate_cost_report(job_id: str, scene_count: int) -> dict:
                     tts_characters += int(record.get("characters") or 0)
                     tts_provider = record.get("provider") or tts_provider
 
+        unknown_price_models = []
         for role, bucket in usage_by_role.items():
-            cost = calculate_llm_cost(
+            cost = calculate_llm_cost_or_none(
                 bucket["model"],
                 bucket["input_tokens"],
                 bucket["output_tokens"],
             )
-            report["total_cost_usd"] += cost
+            if cost is None:
+                unknown_price_models.append(bucket["model"])
+            else:
+                report["total_cost_usd"] += cost
             report["cost_breakdown"].append(
                 {
                     "stage": _ROLE_LABELS.get(role, role.title()),
@@ -121,9 +127,13 @@ def aggregate_cost_report(job_id: str, scene_count: int) -> dict:
                     "input_tokens": bucket["input_tokens"],
                     "output_tokens": bucket["output_tokens"],
                     "calls": bucket["calls"],
-                    "cost_usd": round(cost, 6),
+                    # None = no known price for this model (not $0).
+                    "cost_usd": None if cost is None else round(cost, 6),
                 }
             )
+        # When a price is missing the total covers priced stages only.
+        report["cost_complete"] = not unknown_price_models
+        report["cost_unknown_models"] = sorted(set(unknown_price_models))
 
         if tts_characters > 0:
             tts_engine = tts_provider or "edge-tts"
@@ -172,6 +182,8 @@ def write_job_summary(
         "total_output_tokens": cost_report.get("total_output_tokens"),
         "llm_call_count": cost_report.get("llm_call_count"),
         "cost_breakdown": cost_report.get("cost_breakdown"),
+        "cost_complete": cost_report.get("cost_complete", True),
+        "cost_unknown_models": cost_report.get("cost_unknown_models", []),
     }
     try:
         log_path = JobWorkspace(job_id).log_file()

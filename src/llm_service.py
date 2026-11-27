@@ -137,9 +137,21 @@ def quota_details(exc: BaseException) -> dict:
 def _safe_error_message(exc: BaseException) -> str:
     """Produce a short, secret-free description of an exception."""
     code = getattr(exc, "code", None)
-    status = getattr(exc, "status", None)
+    status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
     name = exc.__class__.__name__
     base = f"{name}: {status or ''} ({code})".strip() if (code or status) else name
+
+    # OpenAI/DeepSeek SDK errors carry the provider's reason in ``body``
+    # (e.g. "Invalid model ID."); without it a 400 was just "BadRequestError".
+    body = getattr(exc, "body", None)
+    detail = None
+    if isinstance(body, dict):
+        err = body.get("error") if isinstance(body.get("error"), dict) else body
+        detail = err.get("message") if isinstance(err, dict) else None
+    if detail:
+        detail = re.sub(r"(sk|AQ)[-.][A-Za-z0-9_\-.]{8,}", "<redacted>", str(detail))
+        detail = re.sub(r"https?://\S+", "<provider URL>", detail)
+        base = f"{base} - {detail[:200]}"
 
     quota = quota_details(exc)
     if quota:
@@ -154,6 +166,18 @@ def _safe_error_message(exc: BaseException) -> str:
             bits.append("NOTE: this is a DAILY cap — it will not clear by retrying now")
         base = f"{base} [{'; '.join(bits)}]"
     return base
+
+
+# One step down per retry when reasoning exhausts the output budget.
+_LOWER_EFFORT = {"xhigh": "high", "high": "medium", "medium": "low"}
+
+
+def provider_model_id(provider: str, model: str) -> str:
+    """Return the ID the provider's own API expects (drop a routing prefix)."""
+    prefix = f"{provider}/"
+    if provider in {"openai", "deepseek"} and model and model.startswith(prefix):
+        return model[len(prefix):]
+    return model
 
 
 def _categorize(exc: BaseException) -> str:
@@ -492,8 +516,12 @@ class LLMService:
         if client is None:
             import os
             from openai import OpenAI
-            api_key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY")
-            base_url = os.getenv("DEEPSEEK_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+            if self.roles.provider == "deepseek":
+                api_key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY")
+                base_url = os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
+            else:  # never send an OpenAI route to DeepSeek because both keys exist
+                api_key = os.getenv("OPENAI_API_KEY")
+                base_url = os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
             client = OpenAI(api_key=api_key, base_url=base_url)
 
         active_provider = self.roles.provider
@@ -505,7 +533,9 @@ class LLMService:
         for attempt in range(1, 6):
             try:
                 request_options = {
-                    "model": model,
+                    # UI routes label models "openai/gpt-6-luna" (router style);
+                    # the direct OpenAI API rejects that ("Invalid model ID").
+                    "model": provider_model_id(active_provider, model),
                     "messages": [
                         {"role": "system", "content": system},
                         {"role": "user", "content": prompt},
@@ -523,7 +553,12 @@ class LLMService:
                     if response_schema is not None:
                         request_options["response_format"] = {"type": "json_object"}
                 else:
-                    request_options["max_completion_tokens"] = 16000
+                    # Reasoning tokens share this budget. At "high", gpt-6-luna
+                    # spent all 16k on reasoning for the storyboard and returned
+                    # nothing (job da3dc525), so give high effort more room.
+                    request_options["max_completion_tokens"] = (
+                        32000 if active_provider == "openai" and reasoning_effort in ("high", "xhigh") else 16000
+                    )
                     if active_provider == "openai" and reasoning_effort:
                         request_options["reasoning_effort"] = reasoning_effort
 
@@ -562,6 +597,22 @@ class LLMService:
                 retry_without_thinking = (
                     is_deepseek_v4 and reasoning_effort and finish_reason == "length" and attempt < 5
                 )
+                lower_effort = _LOWER_EFFORT.get(reasoning_effort or "")
+                retry_with_less_reasoning = (
+                    active_provider == "openai" and finish_reason == "length"
+                    and not (content and content.strip()) and lower_effort and attempt < 5
+                )
+                if retry_with_less_reasoning:
+                    self._emit(
+                        usage=True, provider=active_provider, model=model, role=role,
+                        input_tokens=input_tokens, output_tokens=output_tokens,
+                        reasoning_tokens=reasoning_tokens, finish_reason=finish_reason,
+                    )
+                    self._emit(provider=active_provider, model=model, role=role,
+                               note=(f"Reasoning used the whole output budget with no answer. "
+                                     f"Retrying with reasoning effort {lower_effort} (was {reasoning_effort})."))
+                    reasoning_effort = lower_effort
+                    continue
                 if retry_without_thinking or not (content and content.strip()):
                     # Thinking and scene code share the output budget. Give the
                     # same model one chance to spend that budget on the answer.

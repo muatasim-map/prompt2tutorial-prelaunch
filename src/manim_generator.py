@@ -1410,37 +1410,33 @@ def generate_manim_code(
             except ScriptValidationError:
                 pass
         safe_print(f"[VALIDATION] Scene {index} invalid, attempting up to two source repairs")
-        for repair_attempt in range(1, 3):
-            repair_error = f"Initial source validation failed: {exc}"
-            if repair_attempt == 2:
-                repair_error += (
-                    "\nThe first source repair was also invalid. Rebuild only the "
-                    "malformed statement carefully and return complete valid Python."
-                )
-            repaired = fix_manim_code(
-                service=service,
-                original_code=original_code,
-                error_message=repair_error,
-                class_name=candidate_class,
-                provider=provider,
-                client=client,
-                storyboard_entry=storyboard_entry,
-                status=status,
-                curriculum_profile=curriculum_profile,
-                language=language,
-            )
-            if repaired and repaired.get("content"):
-                return {
-                    "content": repaired["content"],
-                    "class_name": repaired.get("class_name", candidate_class),
-                    "model": result.model,
-                    "used_fallback": getattr(result, "used_fallback", False),
-                    "fallback_reason": getattr(result, "fallback_reason", None),
-                    "error_category": None,
-                    "raw_received": True,
-                    "initial_validation_repaired": True,
-                    "initial_validation_repair_attempts": repair_attempt,
-                }
+        # fix_manim_code chains up to two repair calls itself (the second one
+        # works on the first repair's output and error), so one call here keeps
+        # the total at two.
+        repaired = fix_manim_code(
+            service=service,
+            original_code=original_code,
+            error_message=f"Initial source validation failed: {exc}",
+            class_name=candidate_class,
+            provider=provider,
+            client=client,
+            storyboard_entry=storyboard_entry,
+            status=status,
+            curriculum_profile=curriculum_profile,
+            language=language,
+        )
+        if repaired and repaired.get("content"):
+            return {
+                "content": repaired["content"],
+                "class_name": repaired.get("class_name", candidate_class),
+                "model": result.model,
+                "used_fallback": getattr(result, "used_fallback", False),
+                "fallback_reason": getattr(result, "fallback_reason", None),
+                "error_category": None,
+                "raw_received": True,
+                "initial_validation_repaired": True,
+                "initial_validation_repair_attempts": repaired.get("attempts", 1),
+            }
         return {
             "content": "",
             "class_name": f"Scene{index}",
@@ -1564,9 +1560,13 @@ def fix_manim_code(
     Returns ``{'content': str, 'class_name': str}`` or ``None`` if repair failed.
     """
     repair_error = error_message
+    # The code the next repair works on. If a repair is itself invalid, the
+    # second attempt fixes THAT candidate with ITS error instead of repeating
+    # the first request blind (which reproduced the same mistake).
+    working_code = original_code
     for quality_attempt in range(2):
         prompt = _build_fix_prompt(
-            original_code, repair_error, class_name,
+            working_code, repair_error, class_name,
             domain_tags=resolve_domain_tags(storyboard_entry),
             scene_intent=storyboard_entry,
             curriculum_profile=curriculum_profile,
@@ -1589,6 +1589,15 @@ def fix_manim_code(
             code: ManimCode = parse_manim_code_from_text(result.text)
         except ScriptValidationError as exc:
             safe_print(f"[REPL] Fix response invalid: {exc}")
+            candidate = extract_manim_candidate_from_text(result.text).get("content")
+            if quality_attempt == 0 and candidate:
+                working_code = candidate
+                repair_error = (
+                    f"{error_message}\n\nYOUR PREVIOUS REPAIR (shown as the source "
+                    f"below) is still invalid: {exc}. Fix that exact problem and "
+                    "return the complete corrected source."
+                )
+                continue
             return None
 
         assessment = assess_repair(
@@ -1597,7 +1606,8 @@ def fix_manim_code(
         if assessment.accepted:
             if code.fix_explanation:
                 safe_print(f"[REPL] Fix applied: {code.fix_explanation}")
-            return {"content": code.content, "class_name": code.class_name}
+            return {"content": code.content, "class_name": code.class_name,
+                    "attempts": quality_attempt + 1}
 
         safe_print(
             "[REPL] Repair rejected by teaching-preservation gate: "

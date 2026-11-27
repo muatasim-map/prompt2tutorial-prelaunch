@@ -74,6 +74,17 @@ def voice_for_language(value: Optional[str]) -> str:
     return language_profile(value).voice
 
 
+def fallback_voice_for_language(value: Optional[str]) -> Optional[str]:
+    """Return the standard (non-Multilingual) twin of the mapped voice, if any.
+
+    Edge occasionally serves no audio for ``*MultilingualNeural`` voices while
+    the standard voice of the same speaker still works.
+    """
+    voice = voice_for_language(value)
+    standard = voice.replace("Multilingual", "")
+    return standard if standard != voice else None
+
+
 def edge_prosody_for_language(value: Optional[str]) -> dict[str, str]:
     """Return restrained voice tuning for the fixed Edge language voice.
 
@@ -182,5 +193,5 @@ __all__ = [
     "LanguageProfile", "build_language_prompt_guidance",
     "build_narration_tone_guidance", "edge_prosody_for_language", "language_profile",
     "normalize_language", "normalize_manim_font_names",
-    "speech_words_per_second", "voice_for_language",
+    "speech_words_per_second", "voice_for_language", "fallback_voice_for_language",
 ]

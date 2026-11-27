@@ -98,6 +98,17 @@ OPENAI_CHOICES = {
     "solgem": ("openai/gpt-6.2-sol", "low"),
 }
 
+# Planner/coder splits on one provider. Name = planner first, coder second.
+# The planner writes the script and storyboard; the coder writes AND repairs
+# scene code (repair stays with the author so the 2x2 comparison with the
+# single-model routes is clean). Low effort everywhere to keep cost down.
+OPENAI_SPLIT_CHOICES = {
+    "solterra": {"planner": "openai/gpt-6.2-sol", "coder": "openai/gpt-6.1-terra",
+                 "effort": "low", "label": "SolTerra"},
+    "terrasol": {"planner": "openai/gpt-6.1-terra", "coder": "openai/gpt-6.2-sol",
+                 "effort": "low", "label": "TerraSol"},
+}
+
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5"
 DEFAULT_OPENAI_MODEL = "gpt-4.1"
 
@@ -128,8 +139,11 @@ MODEL_PRICING_RATES = {
     "gpt-4.1": {"input_per_1m": 2.50, "output_per_1m": 10.00},
     "gpt-4o": {"input_per_1m": 2.50, "output_per_1m": 10.00},
     "gpt-4o-mini": {"input_per_1m": 0.15, "output_per_1m": 0.60},
-    "gpt-5.6-luna": {"input_per_1m": 1.20, "output_per_1m": 3.00},
-    "openai/gpt-5.6-luna": {"input_per_1m": 1.20, "output_per_1m": 3.00},
+    # Standard API rates (OpenAI pricing page, checked 2026-11-28). Reasoning
+    # tokens bill as output. Batch/background tiers are cheaper but not used.
+    "gpt-6-luna": {"input_per_1m": 0.10, "output_per_1m": 0.50},
+    "gpt-6.1-terra": {"input_per_1m": 1.00, "output_per_1m": 5.00},
+    "gpt-6.2-sol": {"input_per_1m": 2.00, "output_per_1m": 10.00},
     # DeepSeek models
     "deepseek-v4": {"input_per_1m": 0.14, "output_per_1m": 0.28},
     "deepseek/deepseek-chat": {"input_per_1m": 0.14, "output_per_1m": 0.28},
@@ -147,12 +161,37 @@ MODEL_PRICING_RATES = {
 }
 
 
-def calculate_llm_cost(model_name: str, input_tokens: int, output_tokens: int) -> float:
-    """Calculate estimated USD cost for an LLM request."""
-    rates = MODEL_PRICING_RATES.get(model_name) or MODEL_PRICING_RATES.get("gemini-3.5-flash-lite")
-    input_cost = (input_tokens / 1_000_000) * rates.get("input_per_1m", 0.075)
-    output_cost = (output_tokens / 1_000_000) * rates.get("output_per_1m", 0.30)
+def pricing_for_model(model_name: str) -> Optional[dict]:
+    """Return per-1M rates for a model, or None when the price is unknown.
+
+    Accepts routing-style IDs ("openai/gpt-6.2-sol"). Unknown models are NOT
+    priced at some other model's rate: that silently made Terra/Sol look free.
+    """
+    name = (model_name or "").strip()
+    return (MODEL_PRICING_RATES.get(name)
+            or MODEL_PRICING_RATES.get(name.split("/", 1)[-1]))
+
+
+def calculate_llm_cost_or_none(model_name: str, input_tokens: int, output_tokens: int) -> Optional[float]:
+    """Estimated USD cost, or None when the model has no known price."""
+    rates = pricing_for_model(model_name)
+    if rates is None:
+        return None
+    input_cost = (input_tokens / 1_000_000) * rates.get("input_per_1m", 0.0)
+    output_cost = (output_tokens / 1_000_000) * rates.get("output_per_1m", 0.0)
     return round(input_cost + output_cost, 6)
+
+
+def calculate_llm_cost(model_name: str, input_tokens: int, output_tokens: int) -> float:
+    """Estimated USD cost; unknown models fall back to Flash-Lite rates.
+
+    Kept for callers that need a number. Prefer ``calculate_llm_cost_or_none``
+    where an unknown price must be reported as unknown.
+    """
+    cost = calculate_llm_cost_or_none(model_name, input_tokens, output_tokens)
+    if cost is not None:
+        return cost
+    return calculate_llm_cost_or_none("gemini-3.5-flash-lite", input_tokens, output_tokens)
 
 
 def calculate_tts_cost(provider_name: str, char_count: int) -> float:
@@ -625,6 +664,15 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
                            animation=model, repair=model, fallback=None,
                            script_effort=effort, storyboard_effort=effort,
                            animation_effort=effort, repair_effort=effort)
+    elif pref in OPENAI_SPLIT_CHOICES:
+        if not openai_api_key():
+            raise ProviderUnavailableError("OpenAI selected but OPENAI_API_KEY is not configured.")
+        split = OPENAI_SPLIT_CHOICES[pref]
+        effort = split["effort"]
+        roles = ModelRoles(provider="openai", script=split["planner"], storyboard=split["planner"],
+                           animation=split["coder"], repair=split["coder"], fallback=None,
+                           script_effort=effort, storyboard_effort=effort,
+                           animation_effort=effort, repair_effort=effort)
     elif pref == "openai":
         if not openai_api_key():
             raise ProviderUnavailableError(
@@ -675,7 +723,7 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
 def is_explicit_selection(provider_preference: str) -> bool:
     """True when the user explicitly picked one concrete model/provider."""
     pref = (provider_preference or "auto").strip().lower()
-    return pref in GEMINI_UI_VALUES or pref in OPENAI_CHOICES or pref in ("claude", "openai", "deepseek-flash-high", DEEPGEM_UI_VALUE)
+    return pref in GEMINI_UI_VALUES or pref in OPENAI_CHOICES or pref in OPENAI_SPLIT_CHOICES or pref in ("claude", "openai", "deepseek-flash-high", DEEPGEM_UI_VALUE)
 
 
 @dataclass(frozen=True)
@@ -711,6 +759,8 @@ class ModelSelection:
             return "Deephybrid-pro"
         if self.ui_value == DEEPGEM_UI_VALUE:
             return "DeepGem"
+        if self.ui_value in OPENAI_SPLIT_CHOICES:
+            return OPENAI_SPLIT_CHOICES[self.ui_value]["label"]
         return "Hybrid Mode" if self.is_hybrid else self.model
 
     def model_for(self, role: str) -> str:

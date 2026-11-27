@@ -163,17 +163,17 @@ def test_manim_code_rejects_known_invalid_color_names(name):
         })
 
 
-def test_manim_code_rejects_unqualified_css_easing_name():
-    with pytest.raises(ScriptValidationError, match="rate_functions.ease_out_cubic"):
-        parse_manim_code({
-            "content": (
-                "from manim import *\n"
-                "class Demo(Scene):\n"
-                "    def construct(self):\n"
-                "        self.play(Create(Circle()), rate_func=ease_out_cubic)"
-            ),
-            "class_name": "Demo",
-        })
+def test_manim_code_qualifies_bare_css_easing_name():
+    code = parse_manim_code({
+        "content": (
+            "from manim import *\n"
+            "class Demo(Scene):\n"
+            "    def construct(self):\n"
+            "        self.play(Create(Circle()), rate_func=ease_out_cubic)"
+        ),
+        "class_name": "Demo",
+    })
+    assert "rate_func=rate_functions.ease_out_cubic" in code.content
 
 
 def test_manim_code_rejects_curved_arrow_without_both_endpoints():

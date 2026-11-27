@@ -31,18 +31,23 @@ def test_each_visible_select_has_unique_values():
         assert len(values) == len(set(values)), select_id
 
 
-def test_visible_model_values_are_canonical_backend_selections():
-    values = set(_select_values("llm-select"))
-    assert values == {
-        "deepgem", "deephybrid-pro", "deepseek-v4-low", "deepseek-v4-high",
-        "deepseek-v4-xhigh", "deepseek-v4-max", "hybrid",
-        "gemini-3.5-flash-lite", "gemini-3.6-flash", "claude", "openai",
-    }
-    assert "deepgem" in values
-    assert values - {
-        "deepgem", "deephybrid-pro", "deepseek-v4-low", "deepseek-v4-high",
-        "deepseek-v4-xhigh", "deepseek-v4-max", "hybrid", "claude", "openai",
-    } <= config.GEMINI_UI_VALUES
+def test_visible_model_values_are_canonical_backend_selections(monkeypatch):
+    """Every model Studio offers must resolve to a real backend selection.
+
+    The old version pinned an exact list that drifted from the UI as routes
+    were added. The contract that matters is that no visible option is
+    rejected by the backend, whichever keys are configured.
+    """
+    for key in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
+        monkeypatch.setenv(key, "test-key")
+    values = _select_values("llm-select")
+    assert "deepgem" in values  # the recommended default stays offered
+    for value in values:
+        selection = config.resolve_model_selection(value)
+        assert selection.ui_value == value
+        assert selection.roles.script and selection.roles.animation and selection.roles.repair
+    for value in ("solgem", "terragem", "solterra", "terrasol"):
+        assert value in values
 
 
 def test_model_description_config_matches_visible_model_values():

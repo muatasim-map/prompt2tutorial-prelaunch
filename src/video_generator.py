@@ -345,6 +345,34 @@ def _cap_terminal_wait(code_content: str, target_seconds: float) -> str:
     return "\n".join(lines)
 
 
+def _locate_construct_method(code_content: str) -> Optional[tuple[int, str]]:
+    """Return (line index after ``construct``'s body, body indentation).
+
+    Uses the AST so helpers such as ``construct_hexagon``, nested defs or a
+    duplicated module cannot be mistaken for the rendered ``Scene.construct``;
+    the old line scan spliced into the gap between duplicated copies and broke
+    indentation (job 2df81194, scenes 5/7/9).
+    """
+    import ast
+
+    try:
+        tree = ast.parse(code_content)
+    except SyntaxError:
+        return None
+    lines = code_content.splitlines()
+    found = None
+    # Models sometimes emit the whole module twice; Python binds the LAST
+    # top-level class definition, so the sync must go into that one.
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for item in node.body:
+            if isinstance(item, ast.FunctionDef) and item.name == "construct" and item.body:
+                first = lines[item.body[0].lineno - 1]
+                found = (item.end_lineno, first[: len(first) - len(first.lstrip())])
+    return found
+
+
 def append_duration_sync(
     code_content: str,
     audio_duration: Optional[float],
@@ -362,19 +390,10 @@ def append_duration_sync(
 
     code_content = _cap_terminal_wait(code_content, float(audio_duration))
     lines = code_content.splitlines()
-    construct_line_idx = -1
-    indentation = "        "
-    for idx, line in enumerate(lines):
-        if "def construct" in line:
-            construct_line_idx = idx
-            for next_idx in range(idx + 1, len(lines)):
-                if lines[next_idx].strip():
-                    leading = len(lines[next_idx]) - len(lines[next_idx].lstrip())
-                    indentation = " " * leading
-                    break
-            break
-    if construct_line_idx == -1:
+    located = _locate_construct_method(code_content)
+    if located is None:
         return code_content
+    insert_idx, indentation = located
 
     timing_literal = repr(str(timing_path).replace("\\", "/")) if timing_path else "None"
     sync_code = f"""
@@ -398,11 +417,6 @@ def append_duration_sync(
 {indentation}except Exception:
 {indentation}    pass
 """
-    insert_idx = len(lines)
-    for idx in range(construct_line_idx + 1, len(lines)):
-        if lines[idx].startswith("    def ") or lines[idx].startswith("def "):
-            insert_idx = idx
-            break
     lines.insert(insert_idx, sync_code)
     return "\n".join(lines)
 
@@ -1818,7 +1832,7 @@ def generate_rendering_workflow(job_id):
                 # Visual direction must NEVER be silently dropped — that is a
                 # quality regression. Fail loudly with precise diagnostics.
                 category = getattr(exc, "category", "invalid_output")
-                sb_model = storyboard_roles.model_for("storyboard")
+                sb_model = storyboard_roles.for_role("storyboard")
                 detail = {
                     "job_id": job_id, "stage": "storyboard",
                     "provider": storyboard_provider, "model": sb_model,

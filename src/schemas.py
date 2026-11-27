@@ -170,9 +170,62 @@ _MOBJECT_CONSTRUCTORS = {
     "Axes", "NumberPlane", "matrix_label", "fraction_label", "radical_label",
     "vector_label", "math_label", "numeric_readout",
 }
+# ``from manim import *`` exports ``rate_functions`` but none of these names.
 _QUALIFIED_RATE_FUNCTIONS = {
-    "ease_in_cubic", "ease_out_cubic", "ease_in_out_cubic",
+    f"ease_{kind}_{curve}"
+    for kind in ("in", "out", "in_out")
+    for curve in ("back", "bounce", "circ", "cubic", "elastic", "expo",
+                  "quad", "quart", "quint", "sine")
 }
+
+
+def qualify_rate_functions(code: str) -> str:
+    """Prefix bare ``ease_*`` names with ``rate_functions.``.
+
+    A deterministic fix for a frequent model slip; spending repair calls on it
+    lost whole scenes. Attributes, strings and names the code binds itself
+    (imports, defs, assignments) are left untouched.
+    """
+    import io
+    import tokenize
+
+    if not any(name in code for name in _QUALIFIED_RATE_FUNCTIONS):
+        return code
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    bound = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.alias):
+            bound.add((node.asname or node.name).split(".")[0])
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+    targets = _QUALIFIED_RATE_FUNCTIONS - bound
+    if not targets:
+        return code
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (tokenize.TokenError, IndentationError):
+        return code
+    line_starts = [0]
+    for line in code.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+    edits = []
+    prev = None
+    for tok in tokens:
+        if (tok.type == tokenize.NAME and tok.string in targets
+                and not (prev is not None and prev.type == tokenize.OP and prev.string == ".")):
+            edits.append(line_starts[tok.start[0] - 1] + tok.start[1])
+        if tok.type not in (tokenize.NL, tokenize.COMMENT):
+            prev = tok
+    for offset in reversed(edits):
+        code = code[:offset] + "rate_functions." + code[offset:]
+    return code
 
 
 class ManimCode(BaseModel):
@@ -191,7 +244,7 @@ class ManimCode(BaseModel):
             raise ValueError("manim code content must not be blank")
         if "class " not in value:
             raise ValueError("manim code must define a class")
-        return value
+        return qualify_rate_functions(value)
 
     @field_validator("class_name")
     @classmethod
@@ -208,8 +261,16 @@ class ManimCode(BaseModel):
         try:
             tree = ast.parse(self.content)
         except SyntaxError as exc:
+            offending = ""
+            if exc.lineno:
+                src_lines = self.content.splitlines()
+                lo, hi = max(0, exc.lineno - 2), min(len(src_lines), exc.lineno + 1)
+                offending = " | offending code: " + " / ".join(
+                    f"L{n + 1}: {src_lines[n].strip()}" for n in range(lo, hi)
+                )
             raise ValueError(
                 f"manim code must be valid Python (line {exc.lineno}: {exc.msg})"
+                + offending[:600]
             ) from exc
 
         imports_manim = any(
@@ -392,12 +453,7 @@ class ManimCode(BaseModel):
                 + "; use .append() for a list"
             )
 
-        bare_easing = sorted(names_used & _QUALIFIED_RATE_FUNCTIONS)
-        if bare_easing:
-            qualified = ", ".join(f"rate_functions.{name}" for name in bare_easing)
-            raise ValueError(
-                f"CSS-style easing must be qualified in this environment: {qualified}"
-            )
+        # Bare ease_* names are qualified in the content validator (no repair call).
 
         helpers_used = names_used & _VISUAL_PRIMITIVE_NAMES
         imported_helpers = set()
@@ -1070,17 +1126,32 @@ def validate_target_duration(value: Any) -> int:
 
 
 def _extract_json(raw: str) -> Any:
-    """Best-effort JSON extraction, stripping markdown fences if present."""
+    """Best-effort JSON extraction from model text.
+
+    Handles markdown fences, raw newlines/tabs inside strings (models often put
+    unescaped newlines in a ``content`` code string: "Invalid control
+    character") and prose before or after the JSON value.
+    """
     text = raw.strip()
     if "```json" in text:
         m = re.search(r"```json\s*(.*?)\s*```", text, re.DOTALL)
         if m:
             text = m.group(1)
-    elif "```" in text:
-        m = re.search(r"```\s*(.*?)\s*```", text, re.DOTALL)
+    elif text.startswith("```"):
+        m = re.search(r"```\w*\s*(.*?)\s*```", text, re.DOTALL)
         if m:
             text = m.group(1)
-    return json.loads(text)
+    try:
+        return json.loads(text, strict=False)
+    except json.JSONDecodeError as first_error:
+        starts = [i for i in (text.find("{"), text.find("[")) if i >= 0]
+        if starts:
+            try:
+                value, _ = json.JSONDecoder(strict=False).raw_decode(text[min(starts):])
+                return value
+            except json.JSONDecodeError:
+                pass
+        raise first_error
 
 
 def _readable_errors(exc: ValidationError) -> str:

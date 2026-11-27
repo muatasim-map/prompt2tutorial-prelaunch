@@ -895,7 +895,16 @@ sceneRecoveryButtons?.addEventListener('click', async (event) => {
 
 // Show result
 function showResult(videoUrl, metadata = null) {
-    addLog('[OK] [SYSTEM] Video generation completed successfully!', 'success');
+    const missingNarration = metadata && ['failed', 'partial'].includes(metadata.tts_status);
+    addLog(missingNarration
+        ? '[WARN] [TTS] Narration is missing. The rendered video is silent.'
+        : '[OK] [SYSTEM] Video generation completed successfully!', missingNarration ? 'warning' : 'success');
+    const resultTitle = document.getElementById('result-title');
+    const resultDescription = resultSection.querySelector('.result-desc');
+    if (resultTitle) resultTitle.textContent = missingNarration ? 'Video ready without narration' : 'Lesson ready';
+    if (resultDescription) resultDescription.textContent = missingNarration
+        ? 'Speech generation failed. Your rendered scenes are preserved, but narration is missing.'
+        : 'Your approved narration and rendered scenes are assembled into a video.';
 
     // Update progress to 100%
     updateProgressBar(100);

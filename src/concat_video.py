@@ -86,6 +86,9 @@ def _manim_env(scene_dir: Path) -> dict:
     extra = os.pathsep.join([str(scene_dir), src_dir])
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = (extra + os.pathsep + existing) if existing else extra
+    # src/sitecustomize.py loads no_latex_runtime: MathTex/Tex fall back to
+    # Text when no LaTeX compiler is installed instead of crashing the render.
+    env["P2L_NO_LATEX_SHIM"] = "1"
     return env
 
 
