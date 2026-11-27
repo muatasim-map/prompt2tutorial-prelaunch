@@ -84,10 +84,19 @@ HYBRID_VISUAL_MODEL = "gemini-3.6-flash"
 # point them at exact provider aliases without changing the UI contract.
 DEEPGEM_UI_VALUE = "deepgem"
 DEEPGEM_STORYBOARD_MODEL = "gemini-3.5-flash-lite"
-DEEPGEM_2D_MODEL = "deepseek-v4-flash"
-DEEPGEM_SPATIAL_MODEL = "deepseek-v4-flash"
-DEEPGEM_2D_EFFORT = ""
-DEEPGEM_SPATIAL_EFFORT = "max"
+DEEPGEM_2D_MODEL = "deepseek-flash"
+DEEPGEM_SPATIAL_MODEL = "deepseek-flash"
+DEEPGEM_2D_EFFORT = "high"
+DEEPGEM_SPATIAL_EFFORT = "high"
+
+OPENAI_CHOICES = {
+    "terra-low": ("openai/gpt-6.1-terra", "low"),
+    "terra-medium": ("openai/gpt-6.1-terra", "medium"),
+    "sol-low": ("openai/gpt-6.2-sol", "low"),
+    "luna-high": ("openai/gpt-6-luna", "high"),
+    "terragem": ("openai/gpt-6.1-terra", "low"),
+    "solgem": ("openai/gpt-6.2-sol", "low"),
+}
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5"
 DEFAULT_OPENAI_MODEL = "gpt-4.1"
@@ -234,8 +243,8 @@ def _deepgem_models() -> tuple[str, str, str]:
     """Return storyboard, 2D, and spatial model IDs for DeepGem."""
     return (
         _env("DEEPGEM_STORYBOARD_MODEL", DEEPGEM_STORYBOARD_MODEL),
-        _env("DEEPGEM_2D_MODEL", DEEPGEM_2D_MODEL),
-        _env("DEEPGEM_SPATIAL_MODEL", DEEPGEM_SPATIAL_MODEL),
+        DEEPGEM_2D_MODEL,
+        DEEPGEM_SPATIAL_MODEL,
     )
 
 
@@ -294,9 +303,7 @@ def _hybrid_models_for_selection(selection: Optional[ModelSelection] = None) -> 
         _storyboard_model, two_d_model, spatial_model = _deepgem_models()
         return "deepseek", two_d_model, spatial_model
     if selection and selection.ui_value in ("deephybrid-pro", "deep-hybrid-pro", "deephybrid"):
-        fast_model = _env("DEEPSEEK_MODEL", "deepseek-chat")
-        visual_model = _env("DEEPSEEK_MODEL", "deepseek-chat")
-        return "deepseek", fast_model, visual_model
+        return "deepseek", "deepseek-flash", "deepseek-flash"
     fast_model, visual_model = _hybrid_models()
     return "gemini", fast_model, visual_model
 
@@ -322,7 +329,7 @@ def route_hybrid_scenes(
             else:
                 routes.append(HybridSceneRoute(
                     tier="fast", model=two_d_model,
-                    reason="2D scene uses DeepSeek V4 Flash without thinking",
+                    reason="2D scene uses DeepSeek V4.1 Flash 1017 with high reasoning",
                     score=0,
                     reasoning_effort=DEEPGEM_2D_EFFORT,
                 ))
@@ -568,16 +575,11 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
             raise ProviderUnavailableError(
                 "Deephybrid-pro selected but DEEPSEEK_API_KEY or OPENAI_API_KEY is not configured."
             )
-        fast_model = _env("DEEPSEEK_MODEL", "deepseek-chat")
-        max_model = _env("DEEPSEEK_MAX_MODEL", "deepseek-reasoner")
-        roles = ModelRoles(
-            provider="deepseek",
-            script=fast_model,
-            storyboard=max_model,
-            animation=max_model,
-            repair=max_model,
-            fallback=fast_model,
-        )
+        model = "deepseek-flash"
+        roles = ModelRoles(provider="deepseek", script=model, storyboard=model,
+                           animation=model, repair=model, fallback=None,
+                           script_effort="high", storyboard_effort="high",
+                           animation_effort="high", repair_effort="high")
     elif pref == DEEPGEM_UI_VALUE:
         if not gemini_api_key():
             raise ProviderUnavailableError(
@@ -597,7 +599,7 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
             storyboard=storyboard_model,
             # Keep lesson-script latency low; reasoning effort is reserved for
             # storyboard-directed scene code and its repairs.
-            script_effort="",
+            script_effort="high",
             animation_effort=DEEPGEM_2D_EFFORT,
             repair_effort=DEEPGEM_SPATIAL_EFFORT,
         )
@@ -613,6 +615,16 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
                 "Claude selected but CLAUDE_API_KEY is not configured."
             )
         roles = _single_model_roles("claude", _env("CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL))
+    elif pref in OPENAI_CHOICES:
+        if not openai_api_key():
+            raise ProviderUnavailableError("OpenAI selected but OPENAI_API_KEY is not configured.")
+        if pref in ("terragem", "solgem") and not gemini_api_key():
+            raise ProviderUnavailableError("Hybrid selected but GEMINI_API_KEY is not configured.")
+        model, effort = OPENAI_CHOICES[pref]
+        roles = ModelRoles(provider="openai", script=model, storyboard=model,
+                           animation=model, repair=model, fallback=None,
+                           script_effort=effort, storyboard_effort=effort,
+                           animation_effort=effort, repair_effort=effort)
     elif pref == "openai":
         if not openai_api_key():
             raise ProviderUnavailableError(
@@ -622,6 +634,7 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
     elif pref in (
         "deepseek",
         "deepseek-v4",
+        "deepseek-flash-high",
         "deepseek-0731",
         "deepseek-chat",
         "deepseek-v4-low",
@@ -634,8 +647,11 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
             raise ProviderUnavailableError(
                 "DeepSeek selected but DEEPSEEK_API_KEY is not configured."
             )
-        model = _env("DEEPSEEK_MODEL", "deepseek-chat")
-        roles = _single_model_roles("deepseek", model)
+        model = "deepseek-flash"
+        roles = ModelRoles(provider="deepseek", script=model, storyboard=model,
+                           animation=model, repair=model, fallback=None,
+                           script_effort="high", storyboard_effort="high",
+                           animation_effort="high", repair_effort="high")
     elif gemini_api_key():
         roles = _gemini_roles()
     elif claude_api_key():
@@ -659,7 +675,7 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
 def is_explicit_selection(provider_preference: str) -> bool:
     """True when the user explicitly picked one concrete model/provider."""
     pref = (provider_preference or "auto").strip().lower()
-    return pref in GEMINI_UI_VALUES or pref in ("claude", "openai", DEEPGEM_UI_VALUE)
+    return pref in GEMINI_UI_VALUES or pref in OPENAI_CHOICES or pref in ("claude", "openai", "deepseek-flash-high", DEEPGEM_UI_VALUE)
 
 
 @dataclass(frozen=True)
@@ -685,8 +701,7 @@ class ModelSelection:
     @property
     def is_hybrid(self) -> bool:
         return self.ui_value in (
-            HYBRID_UI_VALUE, "deephybrid-pro", "deep-hybrid-pro", "deephybrid",
-            DEEPGEM_UI_VALUE,
+            HYBRID_UI_VALUE, DEEPGEM_UI_VALUE,
         )
 
     @property

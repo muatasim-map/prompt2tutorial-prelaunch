@@ -500,7 +500,7 @@ class LLMService:
         self._emit(provider=active_provider, model=model, role=role, note=f"using {model}")
 
         reasoning_effort = self.roles.effort_for(role)
-        is_deepseek_v4 = active_provider == "deepseek" and model == "deepseek-v4-flash"
+        is_deepseek_v4 = active_provider == "deepseek" and model in {"deepseek-v4-flash", "deepseek-flash"}
         last_exc = None
         for attempt in range(1, 6):
             try:
@@ -524,6 +524,8 @@ class LLMService:
                         request_options["response_format"] = {"type": "json_object"}
                 else:
                     request_options["max_completion_tokens"] = 16000
+                    if active_provider == "openai" and reasoning_effort:
+                        request_options["reasoning_effort"] = reasoning_effort
 
                 request_started = time.monotonic()
                 self._emit(
@@ -586,7 +588,7 @@ class LLMService:
             except Exception as exc:
                 cat = _categorize(exc)
                 last_exc = exc
-                if cat in (CAT_RATE_LIMIT, CAT_TRANSIENT) and attempt < 5:
+                if cat in (CAT_RATE_LIMIT, CAT_TRANSIENT) and attempt < (2 if active_provider == "openai" else 5):
                     sleep_time = 12 * attempt
                     self._emit(provider=active_provider, model=model, role=role, note=f"rate limit hit, waiting {sleep_time}s (attempt {attempt}/5)")
                     time.sleep(sleep_time)

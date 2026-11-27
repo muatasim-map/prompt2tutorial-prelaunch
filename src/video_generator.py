@@ -495,6 +495,12 @@ def generate_script_workflow(
                              strict=selection.strict)
         client = build_provider_client(provider)
 
+        if getattr(selection, "ui_value", "") in ("terragem", "solgem"):
+            roles = deepgem_storyboard_roles()
+            provider = "gemini"
+            service = LLMService(roles, policy=get_retry_policy(), status=status_sink, strict=True)
+            client = build_provider_client(provider)
+
         # Script cache (content-addressed, versioned).
         script_cache_key = _compute_script_cache_key(
             topic=topic,
@@ -1699,7 +1705,7 @@ def generate_rendering_workflow(job_id):
         storyboard_provider = provider
         storyboard_client = client
         storyboard_roles = roles
-        if getattr(selection, "ui_value", "") == "deepgem":
+        if getattr(selection, "ui_value", "") in ("deepgem", "terragem", "solgem"):
             storyboard_roles = deepgem_storyboard_roles()
             storyboard_service = LLMService(
                 storyboard_roles,
@@ -2032,7 +2038,7 @@ def generate_rendering_workflow(job_id):
             )
             routing_summary = (
                 f"[INFO] [HYBRID] DeepGem routed {visual_count}/{total} scenes to "
-                "max reasoning for spatial visuals; 2D scenes have thinking disabled."
+                "high reasoning for animation across scenes."
                 if getattr(selection, "ui_value", "") == "deepgem"
                 else f"[INFO] [HYBRID] Routed {visual_count}/{total} scenes to "
                      "Gemini 3.6 visual intelligence; remaining scenes use Flash-Lite."
