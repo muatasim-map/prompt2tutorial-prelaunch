@@ -49,24 +49,58 @@ from manim import (
 )
 
 # --------------------------------------------------------------------------- #
-# Palette — a restrained, coherent set of roles (only base Manim colors so no
-# missing-import surprises). Use consistently across a video.
+# Palette — 10 role families (bright for strokes/labels, deep for fills) plus
+# white text and grey structure, all tuned for a pure black canvas. A colour
+# keeps its meaning in every scene of every video. The runner snaps any other
+# colour a scene uses to the nearest of these (see style_enforcer.py).
 # --------------------------------------------------------------------------- #
+COLOR_FAMILIES = {
+    # role: (bright, deep, meaning)
+    "subject":   ("#22D3EE", "#0E7490", "the main object being explained"),
+    "result":    ("#4ADE80", "#15803D", "result, correct answer, growth"),
+    "force":     ("#FB923C", "#C2410C", "force, change, motion, input"),
+    "highlight": ("#FACC15", "#A16207", "the single key thing to look at"),
+    "warning":   ("#F87171", "#B91C1C", "warning, error, loss, danger"),
+    "context":   ("#A78BFA", "#6D28D9", "context, secondary information"),
+    "subject2":  ("#F472B6", "#BE185D", "second subject in a comparison"),
+    "structure": ("#60A5FA", "#1D4ED8", "structure, depth, containers"),
+    "subject3":  ("#2DD4BF", "#0F766E", "third subject or category"),
+    "active":    ("#A3E635", "#4D7C0F", "new or currently active state"),
+}
+TEXT_COLOR = "#F8FAFC"
+AXIS_COLOR = "#6B7280"
+
+# Importable role names, e.g. Circle(color=SUBJECT, fill_color=SUBJECT_DEEP).
+SUBJECT, SUBJECT_DEEP = COLOR_FAMILIES["subject"][:2]
+RESULT, RESULT_DEEP = COLOR_FAMILIES["result"][:2]
+FORCE, FORCE_DEEP = COLOR_FAMILIES["force"][:2]
+HIGHLIGHT, HIGHLIGHT_DEEP = COLOR_FAMILIES["highlight"][:2]
+WARNING, WARNING_DEEP = COLOR_FAMILIES["warning"][:2]
+CONTEXT, CONTEXT_DEEP = COLOR_FAMILIES["context"][:2]
+SUBJECT_2, SUBJECT_2_DEEP = COLOR_FAMILIES["subject2"][:2]
+STRUCTURE, STRUCTURE_DEEP = COLOR_FAMILIES["structure"][:2]
+SUBJECT_3, SUBJECT_3_DEEP = COLOR_FAMILIES["subject3"][:2]
+ACTIVE, ACTIVE_DEEP = COLOR_FAMILIES["active"][:2]
+
+PALETTE_HEX = tuple(
+    [shade for bright, deep, _ in COLOR_FAMILIES.values() for shade in (bright, deep)]
+    + [TEXT_COLOR, AXIS_COLOR]
+)  # 22 colours
+
 PALETTE = {
     "bg": BLACK,
-    "primary": BLUE,
-    "secondary": GREEN,
-    "accent": ORANGE,
-    "highlight": YELLOW,
-    "danger": RED,
-    "muted": GREY,
-    "text": WHITE,
-    "alt": PURPLE,
+    "primary": SUBJECT,
+    "secondary": RESULT,
+    "accent": FORCE,
+    "highlight": HIGHLIGHT,
+    "danger": WARNING,
+    "muted": AXIS_COLOR,
+    "text": TEXT_COLOR,
+    "alt": CONTEXT,
 }
 
-# A very dark blue-charcoal reads more deliberately than Manim's pure black
-# default while preserving excellent contrast for diagrams and labels.
-DEFAULT_SCENE_BACKGROUND = "#07111F"
+# Pure black, enforced by the runner for every scene.
+DEFAULT_SCENE_BACKGROUND = "#000000"
 
 TYPE_SCALE = {
     "hero": 60,
@@ -604,6 +638,12 @@ def make_array_grid(
 
 __all__ = [
     "PALETTE", "DEFAULT_SCENE_BACKGROUND", "TYPE_SCALE",
+    "COLOR_FAMILIES", "PALETTE_HEX", "TEXT_COLOR", "AXIS_COLOR",
+    "SUBJECT", "SUBJECT_DEEP", "RESULT", "RESULT_DEEP", "FORCE", "FORCE_DEEP",
+    "HIGHLIGHT", "HIGHLIGHT_DEEP", "WARNING", "WARNING_DEEP",
+    "CONTEXT", "CONTEXT_DEEP", "SUBJECT_2", "SUBJECT_2_DEEP",
+    "STRUCTURE", "STRUCTURE_DEEP", "SUBJECT_3", "SUBJECT_3_DEEP",
+    "ACTIVE", "ACTIVE_DEEP",
     "MIN_READABLE_FONT_SIZE", "SAFE_MARGIN",
     "safe_width", "safe_height", "set_scene_background", "fit_to_frame",
     "styled_title", "body_text", "caption", "MathLabel", "NumericReadout",

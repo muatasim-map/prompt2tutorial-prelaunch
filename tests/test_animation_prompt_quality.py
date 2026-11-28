@@ -84,17 +84,19 @@ def test_old_narrow_whitelist_is_gone(gen_prompt):
 
 # --- colour ---------------------------------------------------------------- #
 
-def test_colour_variants_are_permitted(gen_prompt):
-    """REGRESSION: prompt falsely claimed variants 'may not be imported'."""
-    assert "DO NOT use color variants" not in gen_prompt
+def test_role_palette_is_offered_with_bright_and_deep_shades(gen_prompt):
+    """Colours are the shared role palette (22 colours), not Manim variants."""
     assert "ONLY use these basic colors" not in gen_prompt
-    for variant in ("BLUE_D", "TEAL_C", "GOLD_A"):
-        assert variant in gen_prompt
+    for role in ("SUBJECT", "RESULT", "FORCE", "HIGHLIGHT", "WARNING", "CONTEXT",
+                 "SUBJECT_2", "STRUCTURE", "SUBJECT_3", "ACTIVE", "TEXT_COLOR"):
+        assert f"- {role} " in gen_prompt
+    assert "AXIS_COLOR #6B7280" in gen_prompt
+    assert "pure black canvas" in gen_prompt
 
 
 def test_colour_discipline_is_required(gen_prompt):
     low = gen_prompt.lower()
-    assert "small, coherent palette" in low
+    assert "by meaning" in low
     assert "rainbow" in low          # explicitly forbidden
     assert "stable" in low           # same concept keeps its colour
 

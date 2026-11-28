@@ -163,14 +163,14 @@ def test_only_one_hold_per_scene():
 
 def test_value_before_hue_present():
     p = _prompt()
-    assert "REACH FOR VALUE (lightness) BEFORE REACHING FOR ANOTHER HUE" in p
+    assert "Reach for value before hue" in p
 
 
-def test_value_scale_direction_is_stated():
-    """_A lightest -> _E darkest; the model must not guess the direction."""
+def test_value_scale_is_bright_versus_deep_role_shades():
+    """Value hierarchy now comes from each role's bright vs _DEEP shade."""
     p = _prompt()
-    assert "_A is lightest through _E darkest" in p
-    assert "BLUE_A > BLUE_B > BLUE_C > BLUE_D > BLUE_E" in p
+    assert "ROLE vs ROLE_DEEP" in p
+    assert "SUBJECT #22D3EE/#0E7490" in p
 
 
 def test_value_hierarchy_composes_with_layering_and_focus():

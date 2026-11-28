@@ -29,7 +29,7 @@ LANGUAGE_PROFILES = {
     "en": LanguageProfile(
         code="en", label="English", voice="en-US-AndrewMultilingualNeural",
         font="DejaVu Sans", direction="ltr", shaping="standard Unicode shaping",
-        words_per_second=2.6,
+        words_per_second=2.6,  # job 69c21633 measured 2.72 w/s; 2.6 keeps a margin
     ),
     "ar": LanguageProfile(
         code="ar", label="Arabic", voice="ar-SA-HamedNeural",

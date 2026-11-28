@@ -18,6 +18,7 @@ environment on demand.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
@@ -108,6 +109,20 @@ OPENAI_SPLIT_CHOICES = {
     "terrasol": {"planner": "openai/gpt-6.1-terra", "coder": "openai/gpt-6.2-sol",
                  "effort": "low", "label": "TerraSol"},
 }
+
+# GemTerra: one Gemini Flash-Lite service plans (script, storyboard) and writes
+# the simple scenes; Terra low writes and repairs every object-heavy scene and
+# takes over any Gemini scene that fails once. Both tiers run the scene tool
+# loop; Gemini gets a shorter round budget before handing over.
+GEMTERRA_UI_VALUE = "gemterra"
+GEMTERRA_PLANNER_MODEL = "gemini-3.5-flash-lite"
+GEMTERRA_CODER_MODEL = "openai/gpt-6.1-terra"
+GEMTERRA_EFFORT = "low"
+GEMTERRA_FAST_TOOL_ROUNDS = 3
+_GEMTERRA_STRUCTURED_RE = re.compile(
+    r"formula|equation|graph|plot|axes|axis|number ?line|coordinate|mathtex|chart",
+    re.IGNORECASE,
+)
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5"
 DEFAULT_OPENAI_MODEL = "gpt-4.1"
@@ -352,6 +367,8 @@ def route_hybrid_scenes(
     selection: Optional[ModelSelection] = None,
 ) -> list[HybridSceneRoute]:
     """Route scenes to Fast or Visual model with one visual anchor."""
+    if selection and selection.ui_value == GEMTERRA_UI_VALUE:
+        return route_gemterra_scenes(storyboard_entries)
     provider, fast_model, visual_model = _hybrid_models_for_selection(selection)
     if selection and selection.ui_value == DEEPGEM_UI_VALUE:
         _storyboard_model, two_d_model, spatial_model = _deepgem_models()
@@ -401,8 +418,70 @@ def route_hybrid_scenes(
     return routes
 
 
+def gemterra_planner_model() -> str:
+    return _env("GEMTERRA_PLANNER_MODEL", GEMTERRA_PLANNER_MODEL)
+
+
+def gemterra_coder_model() -> str:
+    return _env("GEMTERRA_CODER_MODEL", GEMTERRA_CODER_MODEL)
+
+
+def gemterra_scene_is_heavy(entry: Optional[dict]) -> tuple[bool, str]:
+    """Decide Terra (heavy) vs Gemini (light) for one storyboard scene.
+
+    Gemini's ``visual_complexity`` tag can only say a scene is simple; fixed
+    rules overrule it. A missing or unclear tag is heavy, so a wrong call can
+    only send a scene to the stronger model.
+    """
+    data = entry or {}
+    tag = str(data.get("visual_complexity") or "").strip().lower()
+    if tag != "low":
+        return True, f"complexity tag '{tag or 'missing'}'"
+    dimension = str(data.get("dimension") or "2d").strip().lower()
+    if dimension in {"2.5d", "3d"}:
+        return True, f"{dimension.upper()} depth"
+    must_show = data.get("must_show") or []
+    if isinstance(must_show, (list, tuple)) and len(must_show) >= 3:
+        return True, f"{len(must_show)} must-show objects"
+    text_parts = [str(data.get(k) or "") for k in ("visual_metaphor", "composition", "primary_motion")]
+    objects = data.get("primary_objects") or []
+    if isinstance(objects, (list, tuple)):
+        text_parts.extend(str(o) for o in objects)
+    if isinstance(must_show, (list, tuple)):
+        text_parts.extend(str(o) for o in must_show)
+    match = _GEMTERRA_STRUCTURED_RE.search(" ".join(text_parts))
+    if match:
+        return True, f"structured object ({match.group(0).lower()})"
+    return False, "text-light scene"
+
+
+def route_gemterra_scenes(storyboard_entries: Sequence[Optional[dict]]) -> list[HybridSceneRoute]:
+    planner, coder = gemterra_planner_model(), gemterra_coder_model()
+    routes = []
+    for entry in storyboard_entries:
+        heavy, reason = gemterra_scene_is_heavy(entry)
+        routes.append(HybridSceneRoute(
+            tier="visual" if heavy else "fast",
+            model=coder if heavy else planner,
+            reason=reason,
+            score=1 if heavy else 0,
+            reasoning_effort=GEMTERRA_EFFORT if heavy else "",
+        ))
+    return routes
+
+
 def hybrid_scene_roles(route: HybridSceneRoute, selection: Optional[ModelSelection] = None) -> ModelRoles:
     """Build roles for one routed scene without weakening repair quality."""
+    if selection and selection.ui_value == GEMTERRA_UI_VALUE:
+        if route.tier == "visual":
+            coder = gemterra_coder_model()
+            return ModelRoles(provider="openai", script=coder, storyboard=coder, animation=coder,
+                              repair=coder, fallback=None, script_effort=GEMTERRA_EFFORT,
+                              storyboard_effort=GEMTERRA_EFFORT, animation_effort=GEMTERRA_EFFORT,
+                              repair_effort=GEMTERRA_EFFORT)
+        planner = gemterra_planner_model()
+        return ModelRoles(provider="gemini", script=planner, storyboard=planner,
+                          animation=planner, repair=planner, fallback=None)
     provider, fast_model, visual_model = _hybrid_models_for_selection(selection)
     if route.tier == "visual":
         deepgem_effort = DEEPGEM_SPATIAL_EFFORT if selection and selection.ui_value == DEEPGEM_UI_VALUE else ""
@@ -642,6 +721,18 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
             animation_effort=DEEPGEM_2D_EFFORT,
             repair_effort=DEEPGEM_SPATIAL_EFFORT,
         )
+    elif pref == GEMTERRA_UI_VALUE:
+        if not gemini_api_key():
+            raise ProviderUnavailableError(
+                "GemTerra selected but GEMINI_API_KEY/GOOGLE_API_KEY is not configured."
+            )
+        if not openai_api_key():
+            raise ProviderUnavailableError("GemTerra selected but OPENAI_API_KEY is not configured.")
+        # The main service is the Gemini planner; the Terra tier is built per
+        # scene by ``hybrid_scene_roles``.
+        planner = gemterra_planner_model()
+        roles = ModelRoles(provider="gemini", script=planner, storyboard=planner,
+                           animation=planner, repair=planner, fallback=None)
     elif pref in GEMINI_UI_VALUES:
         if not gemini_api_key():
             raise ProviderUnavailableError(
@@ -723,7 +814,7 @@ def resolve_model_roles(provider_preference: str = "auto") -> ModelRoles:
 def is_explicit_selection(provider_preference: str) -> bool:
     """True when the user explicitly picked one concrete model/provider."""
     pref = (provider_preference or "auto").strip().lower()
-    return pref in GEMINI_UI_VALUES or pref in OPENAI_CHOICES or pref in OPENAI_SPLIT_CHOICES or pref in ("claude", "openai", "deepseek-flash-high", DEEPGEM_UI_VALUE)
+    return pref in GEMINI_UI_VALUES or pref in OPENAI_CHOICES or pref in OPENAI_SPLIT_CHOICES or pref in ("claude", "openai", "deepseek-flash-high", DEEPGEM_UI_VALUE, GEMTERRA_UI_VALUE)
 
 
 @dataclass(frozen=True)
@@ -749,7 +840,7 @@ class ModelSelection:
     @property
     def is_hybrid(self) -> bool:
         return self.ui_value in (
-            HYBRID_UI_VALUE, DEEPGEM_UI_VALUE,
+            HYBRID_UI_VALUE, DEEPGEM_UI_VALUE, GEMTERRA_UI_VALUE,
         )
 
     @property
@@ -759,6 +850,8 @@ class ModelSelection:
             return "Deephybrid-pro"
         if self.ui_value == DEEPGEM_UI_VALUE:
             return "DeepGem"
+        if self.ui_value == GEMTERRA_UI_VALUE:
+            return "GemTerra"
         if self.ui_value in OPENAI_SPLIT_CHOICES:
             return OPENAI_SPLIT_CHOICES[self.ui_value]["label"]
         return "Hybrid Mode" if self.is_hybrid else self.model
@@ -787,6 +880,10 @@ class ModelSelection:
                 if self.roles.effort_for(role)
             },
             "hybrid": ({
+                **({"planner_model": self.roles.script, "coder_model": gemterra_coder_model(),
+                    "coder_effort": GEMTERRA_EFFORT,
+                    "scene_policy": "text-light scenes on Gemini, object-heavy on Terra; Terra takes over failures",
+                    } if self.ui_value == GEMTERRA_UI_VALUE else {}),
                 "fast_model": self.roles.script,
                 "visual_model": self.roles.for_role("storyboard"),
                 "scene_policy": "complexity routing with one visual anchor",
@@ -824,8 +921,8 @@ def resolve_model_selection(provider_preference: str = "auto") -> ModelSelection
 # --------------------------------------------------------------------------- #
 
 DEFAULT_GLOBAL_VISUAL_STYLE = (
-    "One coherent visual language across the whole video: a near-black charcoal/navy "
-    "canvas instead of pure black, a restrained semantic palette (one base hue, one "
+    "One coherent visual language across the whole video: a pure black "
+    "(#000000) canvas set by the runner, a restrained semantic palette (one base hue, one "
     "accent, and neutrals), clean high-contrast sans-serif typography, generous "
     "negative space, and calm cinematic pacing. Create depth through scale, value, "
     "opacity, and stroke hierarchy while keeping the teaching object dominant. "

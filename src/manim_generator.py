@@ -38,6 +38,7 @@ from manim_prompt_policy import (
     build_motion_contract as _motion_contract,
 )
 from repair_quality import assess_repair
+from style_enforcer import palette_prompt_lines
 from visual_recipe_catalog import build_visual_recipe_section
 from schemas import (
     ManimCode,
@@ -142,6 +143,10 @@ object, or physical system), not a new picture per scene.
 - Use judgement: continuity should serve understanding, never force an awkward link."""
         carry = previous_context.get("carry_forward") or ""
         carry_line = f"\n- Element intended to carry forward: {carry}" if carry else ""
+        measured = previous_context.get("ending_objects") or ""
+        if measured:
+            carry_line += ("\n- MEASURED final frame of the previous scene (type, label, centre, size): "
+                           f"{measured}")
         return f"""
 PREVIOUS SCENE SUMMARY (for continuity — carry/transform an element forward, do not reset):
 - Previous narration: {previous_context.get('text', 'N/A')}
@@ -339,6 +344,7 @@ THIS SCENE'S STORYBOARD (the visual is the teaching; text only labels it):
   an established representation when it supports continuity): {storyboard_entry.get('visual_metaphor', 'N/A')}
 - Composition / layout: {storyboard_entry.get('composition', 'N/A')}
 - Primary objects: {objs or 'N/A'}
+- MUST BE VISIBLE as labelled objects (checked before submit): {', '.join(storyboard_entry.get('must_show') or []) or 'n/a'}
 - Primary motion / transformation: {storyboard_entry.get('primary_motion', 'N/A')}
 - Color role: {storyboard_entry.get('color_role', 'N/A')}
 - Camera / framing: {storyboard_entry.get('camera_plan') or 'default framing'}
@@ -502,25 +508,16 @@ RENDER COST (this renders on CPU — an over-detailed mesh is the #1 cause of a
   motion, NO Text3D. For 3D labels, use plain Text and self.add_fixed_in_frame_mobjects(label)."""
 
 
-_COLOR_DIRECTION = """COLOR DIRECTION (disciplined, not decorative):
-1. USE ONLY these built-in names — a plausible guess (AMBER, CYAN, MAGENTA,
-   LIME, ORANGE_D) does not exist and crashes the scene with a NameError:
-   WHITE, BLACK, GREY_BROWN, ORANGE, PINK, LIGHT_PINK, plus the _A.._E families
-   GREY, BLUE, TEAL, GREEN, YELLOW, GOLD, RED, MAROON, PURPLE (e.g. BLUE_A ..
-   BLUE_E). For anything else use a hex code — color="#FF9F1C" — never a new name.
-2. Pick a small, coherent palette per scene: one base hue, one accent for the
-   focus, plus neutrals. Verified examples: BLUE_D, TEAL_C, GOLD_A. Tonal
-   variants (BLUE_D vs BLUE_E) show hierarchy.
-2b. REACH FOR VALUE (lightness) BEFORE REACHING FOR ANOTHER HUE. To separate
-   foreground from background, or group things, vary LIGHTNESS within a hue
-   rather than adding a colour: the suffix is a value scale — _A is lightest
-   through _E darkest (BLUE_A > BLUE_B > BLUE_C > BLUE_D > BLUE_E). Subject
-   takes the brighter value, receding context the darker. Composes with 2.5D
-   layering (nearer = larger + brighter) and dim-the-rest focus. A new HUE
-   means "a genuinely different KIND of thing", not "a different item".
-3. Color must MEAN something: category, correspondence, state change, attention.
-   Keep an object's color STABLE while it represents the same concept.
-4. NO rainbow palettes or random recoloring. Prefer colorblind-safe pairs."""
+_COLOR_DIRECTION = f"""COLOR ROLES (pure black canvas, set by the runner). Import from visual_primitives;
+ROLE = bright (strokes, labels), ROLE_DEEP = fills under a ROLE stroke:
+{palette_prompt_lines()}
+1. Choose by MEANING and keep it STABLE: same concept, same colour, every scene.
+   About 6 families on screen at most; no rainbow. Text: TEXT_COLOR or HIGHLIGHT.
+   Reach for value before hue: ROLE vs ROLE_DEEP or opacity separates focus from
+   context (nearer = larger + brighter; dim-the-rest). A new hue means a
+   genuinely different KIND of thing.
+2. Other colours are snapped to the nearest role colour. A guess (AMBER, CYAN,
+   LIME) does not exist as a Manim name; use the constants or their hex code."""
 
 
 _VISUAL_QUALITY_RULES = """VISUAL QUALITY REQUIREMENTS (for crisp 1080p output):
@@ -551,8 +548,8 @@ _SCENE_CRAFT = """SCENE CRAFT (apply with judgement — defaults, not rigid rule
 
 
 _VISUAL_FINISH_PASS = """VISUAL FINISH PASS:
-- CANVAS: call `set_scene_background(self)`. No decoration,
-  particles, glow, or camera drift.
+- CANVAS: pure black, set by the runner (do not set a background colour). No
+  decoration, particles, glow, or camera drift.
 - FOREGROUND / MIDGROUND / GUIDE: focal object is brightest and strongest;
   support is quieter; axes/grids recede. Keep labels above geometry. Use crisp
   strokes and fill_opacity 0.08-0.20 so intersections remain visible.
@@ -567,7 +564,7 @@ EQUATION CHOREOGRAPHY — NO LATEX:
   TransformMatchingShapes only for related Unicode labels. Keep semantic color
   and equations beside their diagram; reveal results after visible evidence."""
 
-_COMPACT_VISUAL_FINISH_PASS = """VISUAL FINISH PASS: set_scene_background; use focal/support/guide hierarchy
+_COMPACT_VISUAL_FINISH_PASS = """VISUAL FINISH PASS: black canvas is automatic; use focal/support/guide hierarchy
 and negative space. NO-LATEX equations use math_label."""
 
 
@@ -1309,6 +1306,106 @@ RESPONSE FORMAT (JSON):
 Respond ONLY with valid JSON."""
 
 
+# --------------------------------------------------------------------------- #
+# Tool-calling generation (scene_tools + llm_tools)
+# --------------------------------------------------------------------------- #
+TOOL_PROVIDERS = frozenset({"gemini", "openai", "deepseek", "deepseek-v4", "claude"})
+TOOL_MAX_ROUNDS = 5
+
+_GEN_SYSTEM_TOOLS = (
+    "You are an expert Manim Community Edition (v0.19.1) animator who designs "
+    "educational explanations in the spirit of 3Blue1Brown: the visual carries the "
+    "teaching, ideas evolve continuously on screen, and objects transform into one "
+    "another rather than being deleted and rebuilt. You write clean, correct, "
+    "runnable Python and you check it with the tools before you submit. Use "
+    "self.camera.frame only in MovingCameraScene. NEVER use MathTex, Tex, or any "
+    "LaTeX-based rendering."
+)
+
+# Scene-independent guidance. Sent in the system prompt (identical for every
+# scene of every job) so providers can cache it; the user prompt keeps only
+# this scene's brief. Fixed order keeps the cached prefix stable.
+_STATIC_SECTIONS = (
+    "_IMPLEMENTATION_CONTRACT", "_VISUAL_FINISH_PASS", "_COMPACT_VISUAL_FINISH_PASS",
+    "_SCENE_CRAFT", "_ANIMATION_VOCABULARY", "_COLOR_DIRECTION",
+    "_ON_SCREEN_TEXT_RULES", "_VISUAL_QUALITY_RULES",
+)
+
+
+def tool_calling_enabled(provider: str) -> bool:
+    """Native tool calling for scene code (P2L_TOOL_CALLING=0 turns it off)."""
+    import os
+
+    return os.getenv("P2L_TOOL_CALLING", "1").strip() != "0" and provider in TOOL_PROVIDERS
+
+
+def split_static_sections(prompt: str) -> tuple[str, str]:
+    """Move scene-independent blocks out of ``prompt``: (static_text, scene_brief)."""
+    blocks = []
+    for name in _STATIC_SECTIONS:
+        block = globals()[name]
+        if block in prompt:
+            prompt = prompt.replace(block, "", 1)
+            blocks.append(block)
+    return "\n\n".join(blocks), re.sub(r"\n{3,}", "\n\n", prompt)
+
+
+def build_tool_prompts(prompt: str, rounds: int = TOOL_MAX_ROUNDS) -> tuple[str, str]:
+    """(system, user) for the tool loop from a one-shot generation prompt."""
+    from scene_tools import TOOL_INSTRUCTIONS
+
+    static, brief = split_static_sections(prompt)
+    cut = brief.find("SILENT PREFLIGHT")
+    if cut != -1:
+        brief = brief[:cut]
+    brief = brief.rstrip() + "\n\n" + TOOL_INSTRUCTIONS.format(rounds=rounds)
+    return f"{_GEN_SYSTEM_TOOLS}\n\n{static}", brief
+
+
+def _generate_with_tools(
+    service: LLMService, prompt: str, index: int, provider: str, client: Any,
+    tool_workdir: str, audio_duration: Optional[float], storyboard_entry: Optional[dict],
+    max_rounds: int = TOOL_MAX_ROUNDS,
+) -> tuple[Optional[dict], dict]:
+    """Run the bounded tool loop. Returns (result or None, loop summary)."""
+    from pathlib import Path
+    from scene_tools import TOOL_SPECS, SceneToolbox
+
+    toolbox = SceneToolbox(Path(tool_workdir), index, audio_duration,
+                           must_show=(storyboard_entry or {}).get("must_show"))
+    system, user = build_tool_prompts(prompt, max_rounds)
+    loop = service.run_tools(
+        role="animation", system=system, prompt=user, provider=provider,
+        tools=TOOL_SPECS, execute=toolbox.execute, terminal_tool="submit",
+        max_rounds=max_rounds, client=client,
+    )
+    summary = {
+        "stop_reason": loop.stop_reason, "rounds": loop.rounds, "calls": loop.calls,
+        "probes": toolbox.probes, "model": loop.model, "error": loop.error,
+        "input_tokens": loop.input_tokens, "output_tokens": loop.output_tokens,
+    }
+    chosen = toolbox.last_submit
+    if chosen is None and loop.stop_reason in ("max_rounds", "no_tool_call") and toolbox.best_compiled:
+        # Out of rounds but a compiled version exists: keep it rather than
+        # paying for a one-shot generation from scratch.
+        chosen = toolbox.best_compiled
+        summary["used"] = "best_compiled"
+    if chosen is None:
+        return None, summary
+    return {
+        "content": chosen["content"],
+        "class_name": chosen["class_name"],
+        "model": loop.model,
+        "used_fallback": False,
+        "fallback_reason": None,
+        "error_category": None,
+        "raw_received": True,
+        "tools_checked": True,
+        "tool_loop": summary,
+        "ending_objects": toolbox.ending_summary(),
+    }, summary
+
+
 def generate_manim_code(
     service: LLMService,
     text: str,
@@ -1329,8 +1426,20 @@ def generate_manim_code(
     explanation_mode: str = "general",
     curriculum_profile: str = "general",
     language: str = "en",
+    tool_workdir: Optional[str] = None,
+    tool_max_rounds: Optional[int] = None,
+    tool_only: bool = False,
 ) -> Optional[dict]:
     """Generate validated Manim code for one scene, directed by the storyboard.
+
+    ``tool_max_rounds`` shortens the tool budget; ``tool_only`` skips the
+    one-shot fallback when the loop fails so a caller can hand the scene to a
+    stronger model instead (GemTerra's Gemini tier).
+
+    With ``tool_workdir`` (a directory holding visual_primitives.py) and a
+    provider that supports it, the model first gets the scene tools
+    (dry_run / check_layout / check_timing / submit). If that loop fails for
+    any reason the one-shot JSON flow below runs exactly as before.
 
     Returns a dict with ``'content'`` and ``'class_name'`` on success, or a dict with
     ``content=''`` and error metadata (``error_category``, ``error_message``, ``model``,
@@ -1346,10 +1455,39 @@ def generate_manim_code(
     )
     last_model = getattr(service.roles, "animation", "unknown") if hasattr(service, "roles") else "unknown"
 
+    tool_summary = None
+    if tool_workdir and tool_calling_enabled(provider) and hasattr(service, "run_tools"):
+        try:
+            tooled, tool_summary = _generate_with_tools(
+                service, prompt, index, provider, client, tool_workdir,
+                audio_duration, storyboard_entry,
+                max_rounds=tool_max_rounds or TOOL_MAX_ROUNDS,
+            )
+        except Exception as exc:  # the tool path must never cost the scene
+            tooled, tool_summary = None, {"stop_reason": "error", "error": str(exc)[:300]}
+        if tooled:
+            safe_print(f"[OK] Scene {index}: tool loop submitted code "
+                       f"({tool_summary['rounds']} rounds, {tool_summary['probes']} probes)")
+            return tooled
+        safe_print(f"[TOOLS] Scene {index}: tool loop ended ({tool_summary.get('stop_reason')}: "
+                   f"{tool_summary.get('error') or ''}); using one-shot generation")
+        if tool_only:
+            return {"content": "", "class_name": f"Scene{index}", "error_category": "tool_loop_failed",
+                    "error_message": f"tool loop ended: {tool_summary.get('stop_reason')}",
+                    "model": last_model, "used_fallback": False, "fallback_reason": None,
+                    "validation_errors": None, "tool_loop": tool_summary}
+        if "budget_exceeded" in str(tool_summary.get("error") or "") or "spend cap" in str(tool_summary.get("error") or ""):
+            return {"content": "", "class_name": f"Scene{index}", "error_category": "budget_exceeded",
+                    "error_message": tool_summary.get("error"), "model": last_model,
+                    "used_fallback": False, "fallback_reason": None, "validation_errors": None,
+                    "tool_loop": tool_summary}
+
+    # Scene-independent guidance goes in the system prompt (cacheable prefix).
+    static_text, prompt = split_static_sections(prompt)
     try:
         result = service.generate(
             role="animation",
-            system=_GEN_SYSTEM,
+            system=f"{_GEN_SYSTEM}\n\n{static_text}" if static_text else _GEN_SYSTEM,
             prompt=prompt,
             provider=provider,
             client=client,
@@ -1380,6 +1518,7 @@ def generate_manim_code(
             "fallback_reason": getattr(result, "fallback_reason", None),
             "error_category": None,
             "raw_received": True,
+            "tool_loop": tool_summary,
         }
     except ScriptValidationError as exc:
         safe_print(f"[ERROR] Scene {index} produced invalid Manim code payload: {exc}")

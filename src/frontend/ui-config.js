@@ -22,6 +22,7 @@ window.P2L_UI_CONFIG = Object.freeze({
         'luna-high': 'GPT-6 Luna with high reasoning.',
         terragem: 'Gemini plans the lesson; Terra Low creates and repairs the animations.',
         solgem: 'Gemini plans the lesson; Sol Low creates and repairs the animations.',
+        gemterra: 'Gemini 3.5 Flash-Lite writes the script and storyboard and the simple scenes; Terra Low builds the object-heavy scenes and takes over any scene Gemini cannot finish.',
         solterra: 'Sol Low writes the script and storyboard; Terra Low creates and repairs the animations.',
         terrasol: 'Terra Low writes the script and storyboard; Sol Low creates and repairs the animations.',
         deepgem: 'DeepGem: Gemini 3.5 Flash-Lite directs the storyboard; DeepSeek V4.1 Flash 1017 uses high reasoning for animation.',

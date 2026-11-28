@@ -149,6 +149,12 @@ _VISUAL_PRIMITIVE_NAMES = {
     "MathLabel", "NumericReadout", "math_label", "markup_math_label",
     "fraction_label", "radical_label", "vector_label", "matrix_label",
     "numeric_readout",
+    # Role colours (bright + deep) from the shared palette.
+    "SUBJECT", "SUBJECT_DEEP", "RESULT", "RESULT_DEEP", "FORCE", "FORCE_DEEP",
+    "HIGHLIGHT", "HIGHLIGHT_DEEP", "WARNING", "WARNING_DEEP",
+    "CONTEXT", "CONTEXT_DEEP", "SUBJECT_2", "SUBJECT_2_DEEP",
+    "STRUCTURE", "STRUCTURE_DEEP", "SUBJECT_3", "SUBJECT_3_DEEP",
+    "ACTIVE", "ACTIVE_DEEP", "TEXT_COLOR", "AXIS_COLOR",
 }
 _KNOWN_INVALID_MANIM_NAMES = {
     "CYAN", "AMBER", "MAGENTA", "LIME", "ORANGE_D", "TRANSPARENT", "Right",
@@ -772,6 +778,9 @@ class StoryboardScene(BaseModel):
     visual_metaphor: str = Field(..., description="Unique concrete visual metaphor")
     composition: str = Field(..., description="Layout / composition of the frame")
     primary_objects: List[str] = Field(..., description="Main on-screen objects")
+    # Checklist the scene tools verify before submit (labelled, visible items).
+    # Optional + backward compatible; capped so the check stays focused.
+    must_show: List[str] = Field(default_factory=list, description="2-4 labelled items that must be visible")
     primary_motion: str = Field(..., description="Main motion/transformation")
     color_role: str = Field(..., description="How color is used to carry meaning")
     camera_plan: Optional[str] = Field(default=None, description="Framing/camera plan if relevant")
@@ -923,6 +932,17 @@ class StoryboardScene(BaseModel):
         if cleaned and len(cleaned) > MAX_STORYBOARD_FIELD_CHARS:
             raise ValueError(f"field exceeds {MAX_STORYBOARD_FIELD_CHARS} characters")
         return cleaned
+
+    @field_validator("must_show", mode="before")
+    @classmethod
+    def _must_show_list(cls, value: Any) -> List[str]:
+        if not value:
+            return []
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list):
+            return []
+        return [str(v).strip()[:60] for v in value if str(v).strip()][:4]
 
     @field_validator("primary_objects", mode="before")
     @classmethod

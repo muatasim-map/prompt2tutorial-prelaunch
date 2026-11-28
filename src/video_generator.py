@@ -56,10 +56,13 @@ from concat_video import (
 )
 from config import (
     ProviderUnavailableError,
+    calculate_llm_cost_or_none,
     claude_api_key,
     deepseek_api_key,
     deepseek_base_url,
     deepgem_storyboard_roles,
+    GEMTERRA_FAST_TOOL_ROUNDS,
+    GEMTERRA_UI_VALUE,
     get_retry_policy,
     get_visual_config,
     hybrid_scene_roles,
@@ -107,6 +110,7 @@ from schemas import (
     validate_target_duration,
 )
 from manim_preflight import preflight_manim_source
+from style_enforcer import enforce_style
 from tts_generator import generate_complete_audio
 from subtitle_generator import write_srt
 from visual_ledger import LedgerEntry, VisualLedger
@@ -225,7 +229,21 @@ def _make_llm_status(job_id: str, scene: Optional[int] = None):
             }
             if scene is not None:
                 usage_meta["scene"] = scene
+            if event.get("tool_round"):
+                usage_meta["tool_round"] = event.get("tool_round")
             _write_job_log(job_id, "llm_usage", usage_meta)
+            _record_job_spend(job_id, event)
+            return
+
+        if event.get("tool_call"):
+            tool_meta = {"tool": event.get("tool_call"), "model": event.get("model"),
+                         "role": event.get("role"), "result": (event.get("note") or "")[:200]}
+            if scene is not None:
+                tool_meta["scene"] = scene
+            _write_job_log(job_id, "tool_call", tool_meta)
+            update_job_status(job_id, message=(
+                f"[INFO] [TOOLS] Scene {scene}: {event.get('note')}" if scene is not None
+                else f"[INFO] [TOOLS] {event.get('note')}"))
             return
 
         if event.get("request_started") or event.get("request_completed"):
@@ -273,7 +291,66 @@ def _make_llm_status(job_id: str, scene: Optional[int] = None):
             message=(f"[model] {note}" if (note and surface) else None),
         )
 
+    sink.budget_exceeded = lambda: _job_budget_message(job_id)
     return sink
+
+
+# --------------------------------------------------------------------------- #
+# Per-job spend cap (P2L_MAX_JOB_COST_USD). Measured from real token usage; the
+# running total is seeded from the job log so it spans the script and render
+# stages. When reached, no new model call starts; finished scenes are kept and
+# the rest fall back to deterministic cards.
+# --------------------------------------------------------------------------- #
+_job_spend: dict = {}
+_job_spend_lock = threading.Lock()
+
+# (job_id, scene index) -> measured objects on screen at the scene's end.
+_measured_endings: dict = {}
+
+
+def job_cost_cap_usd() -> Optional[float]:
+    raw = os.getenv("P2L_MAX_JOB_COST_USD", "").strip()
+    try:
+        value = float(raw) if raw else None
+    except ValueError:
+        return None
+    return value if value and value > 0 else None
+
+
+def _job_spend_usd(job_id: str) -> float:
+    with _job_spend_lock:
+        if job_id not in _job_spend:
+            try:
+                _job_spend[job_id] = float(_aggregate_cost_report(job_id, 0).get("total_cost_usd") or 0.0)
+            except Exception:
+                _job_spend[job_id] = 0.0
+        return _job_spend[job_id]
+
+
+def _record_job_spend(job_id: str, event: dict) -> None:
+    try:
+        cost = calculate_llm_cost_or_none(
+            event.get("model") or "", int(event.get("input_tokens") or 0),
+            int(event.get("output_tokens") or 0)) or 0.0
+    except Exception:
+        return
+    with _job_spend_lock:
+        seeded = job_id in _job_spend
+        if seeded:
+            _job_spend[job_id] += cost
+    if not seeded:
+        _job_spend_usd(job_id)  # seeds from the log, which already has this event
+
+
+def _job_budget_message(job_id: str) -> Optional[str]:
+    cap = job_cost_cap_usd()
+    if cap is None:
+        return None
+    spent = _job_spend_usd(job_id)
+    if spent >= cap:
+        return (f"Job spend cap reached (${spent:.3f} of ${cap:.2f}, P2L_MAX_JOB_COST_USD). "
+                "No new model calls; finished scenes are kept.")
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -557,6 +634,27 @@ def generate_script_workflow(
                 language=language,
                 tts_rate=script_tts_rate,
             )
+            # Length gate: job 69c21633 got 489 words (~180s of speech) for a
+            # 120s request because nothing resized the script. Up to two cheap
+            # resize calls; if they cannot reach 92-105% the original script is
+            # kept for review, never failed.
+            before = animations.estimate_script_seconds(video_data, language, script_tts_rate)
+            try:
+                video_data = animations._enforce_target_duration(
+                    video_data, service, topic, provider, client, target_duration,
+                    status=status_sink, explanation_mode=explanation_mode,
+                    curriculum_profile=curriculum_profile, language=language,
+                    tts_rate=script_tts_rate,
+                )
+            except ScriptValidationError as length_exc:
+                update_job_status(job_id, message=(
+                    f"[WARN] [SCRIPT] Kept the script at ~{before:.0f}s for a {target_duration}s "
+                    f"target; resize did not reach range ({str(length_exc)[:120]})"))
+            after = animations.estimate_script_seconds(video_data, language, script_tts_rate)
+            _write_job_log(job_id, "script_length", {
+                "target_seconds": target_duration, "estimated_before": round(before, 1),
+                "estimated_after": round(after, 1), "scenes": len(video_data),
+            })
             try:
                 SCRIPT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
                 with open(cached_script_json, "w", encoding="utf-8") as f:
@@ -987,12 +1085,24 @@ def _generate_and_compile(
     explanation_mode="general", curriculum_profile="general",
     language="en",
     compile_scheduler: Optional[RenderScheduler] = None,
+    handover=None,
 ):
     """Generate Manim code (storyboard-directed) and run the compile-fix REPL.
+
+    ``handover`` is an optional ``(service, provider, client)`` for a stronger
+    model (GemTerra: Terra). The first tier gets a short tool budget and no
+    one-shot fallback; if it fails to submit, or a compile attempt fails once,
+    the scene continues on the handover model.
 
     Returns ``(video_path or None, code, class_name, failure_info or None)``.
     """
     anim_model = getattr(getattr(service, "roles", None), "animation", None) or provider
+
+    # Continuity: when the previous scene has already been built (scenes run in
+    # parallel, so only sometimes), hand over its measured final frame.
+    measured_prev = _measured_endings.get((job_id, index - 1))
+    if measured_prev and previous_context is not None:
+        previous_context = {**previous_context, "ending_objects": measured_prev}
 
     # Stage 1/6 — request started (exact model is always visible).
     update_job_status(
@@ -1020,18 +1130,46 @@ def _generate_and_compile(
                    f"prompt~{routing['prompt_tokens_estimate']} tokens"),
     )
 
-    manim_res = manim_generator.generate_manim_code(
-        service=service, text=scene.get("text", ""), animation=scene.get("animation", ""),
-        index=index, provider=provider, client=client, previous_context=previous_context,
-        audio_duration=audio_duration, chapter=scene.get("chapter", ""),
-        objective=scene.get("objective", ""), explanation=scene.get("explanation", ""),
-        storyboard_entry=storyboard_entry, global_style=global_style,
-        ledger_summary=ledger_summary, regen_feedback=regen_feedback,
-        status=_make_llm_status(job_id, scene=index),
-        explanation_mode=explanation_mode,
-        curriculum_profile=curriculum_profile,
-        language=language,
-    )
+    def _generate(svc, prov, cli, first_tier):
+        return manim_generator.generate_manim_code(
+            service=svc, text=scene.get("text", ""), animation=scene.get("animation", ""),
+            index=index, provider=prov, client=cli, previous_context=previous_context,
+            audio_duration=audio_duration, chapter=scene.get("chapter", ""),
+            objective=scene.get("objective", ""), explanation=scene.get("explanation", ""),
+            storyboard_entry=storyboard_entry, global_style=global_style,
+            ledger_summary=ledger_summary, regen_feedback=regen_feedback,
+            status=_make_llm_status(job_id, scene=index),
+            explanation_mode=explanation_mode,
+            curriculum_profile=curriculum_profile,
+            language=language,
+            tool_workdir=str(ws.scene_code(index).parent),
+            tool_max_rounds=GEMTERRA_FAST_TOOL_ROUNDS if first_tier else None,
+            tool_only=first_tier,
+        )
+
+    manim_res = _generate(service, provider, client, bool(handover))
+    if handover and not (manim_res and manim_res.get("content") and manim_res.get("tools_checked")):
+        reason = (manim_res or {}).get("error_message") or "tool loop did not submit checked code"
+        service, provider, client = handover
+        handover = None
+        anim_model = getattr(getattr(service, "roles", None), "animation", None) or provider
+        _write_job_log(job_id, "tier_handover", {"scene": index, "stage": "generation",
+                                                 "reason": str(reason)[:200], "to": anim_model})
+        update_job_status(
+            job_id, meta={"scene": index, "handover_model": anim_model},
+            message=(f"[INFO] [HANDOVER] Scene {index}/{total}: first tier did not finish "
+                     f"({str(reason)[:80]}); continuing on {anim_model}"),
+        )
+        manim_res = _generate(service, provider, client, False)
+    if manim_res and manim_res.get("tool_loop"):
+        loop = manim_res["tool_loop"]
+        _write_job_log(job_id, "tool_loop", {"scene": index, **{k: v for k, v in loop.items()}})
+        update_job_status(
+            job_id, meta={"scene": index, "tool_loop": {k: loop.get(k) for k in ("stop_reason", "rounds", "probes")}},
+            message=(f"[INFO] [TOOLS] Scene {index}/{total}: {loop.get('stop_reason')} after "
+                     f"{loop.get('rounds')} round(s), {loop.get('probes')} probe(s)"
+                     + ("" if manim_res.get("tools_checked") else " -> one-shot fallback")),
+        )
     if manim_res and manim_res.get("raw_received"):
         # Stage 2/6 — response received.
         update_job_status(
@@ -1067,6 +1205,8 @@ def _generate_and_compile(
 
     current_code = manim_res.get("content", "")
     current_class = manim_res.get("class_name", f"Scene{index}")
+    if manim_res.get("ending_objects"):
+        _measured_endings[(job_id, index)] = manim_res["ending_objects"]
     code_path = ws.scene_code(index)
     video_path = None
     compile_error = None
@@ -1083,25 +1223,29 @@ def _generate_and_compile(
     # scenes. This turns that preference into a deterministic check and spends
     # AT MOST ONE extra LLM call on it. Purely additive: any failure here
     # leaves the original (already valid) code untouched.
-    current_code, current_class = _apply_motion_gate(
-        ws=ws, service=service, provider=provider, client=client,
-        job_id=job_id, index=index, total=total,
-        code=current_code, class_name=current_class,
-        storyboard_entry=storyboard_entry,
-        language=language,
-    )
+    # Tool-checked code already got motion and text-smear feedback from
+    # check_layout, so the separate revision calls would be paid twice.
+    tools_checked = bool(manim_res.get("tools_checked"))
+    if not tools_checked:
+        current_code, current_class = _apply_motion_gate(
+            ws=ws, service=service, provider=provider, client=client,
+            job_id=job_id, index=index, total=total,
+            code=current_code, class_name=current_class,
+            storyboard_entry=storyboard_entry,
+            language=language,
+        )
 
-    # Runs AFTER the motion gate on purpose: that gate's whole job is to ADD
-    # morphs, and the cheapest morph for the model to add is exactly the
-    # Text->Text one that smears. Checking second means a smear introduced by
-    # the motion revision is still caught.
-    current_code, current_class = _apply_text_morph_gate(
-        service=service, provider=provider, client=client,
-        job_id=job_id, index=index, total=total,
-        code=current_code, class_name=current_class,
-        storyboard_entry=storyboard_entry,
-        language=language,
-    )
+        # Runs AFTER the motion gate on purpose: that gate's whole job is to ADD
+        # morphs, and the cheapest morph for the model to add is exactly the
+        # Text->Text one that smears. Checking second means a smear introduced by
+        # the motion revision is still caught.
+        current_code, current_class = _apply_text_morph_gate(
+            service=service, provider=provider, client=client,
+            job_id=job_id, index=index, total=total,
+            code=current_code, class_name=current_class,
+            storyboard_entry=storyboard_entry,
+            language=language,
+        )
     current_code = normalize_manim_font_names(current_code, language)
 
     # Fast static preflight catches high-confidence API hallucinations before a
@@ -1174,6 +1318,15 @@ def _generate_and_compile(
             timing_path.unlink()  # stale timing must not leak across attempts
         except OSError:
             pass
+        # Black canvas + palette colours, enforced on every attempt (repairs
+        # included). Changes colour values only, never motion or timing.
+        current_code, style_report = enforce_style(current_code)
+        if style_report.get("background_rewrites") or style_report.get("color_swaps"):
+            _write_job_log(job_id, "style_enforced", {
+                "scene": index, "attempt": iteration + 1,
+                "background_rewrites": style_report.get("background_rewrites", 0),
+                "color_swaps": style_report.get("color_swaps", [])[:20],
+            })
         synced = append_duration_sync(current_code, audio_duration, timing_path)
         code_path.write_text(synced, encoding="utf-8")
         # Stage 4/6 — source written.
@@ -1268,6 +1421,17 @@ def _generate_and_compile(
             update_job_status(
                 job_id, message=f"[WARN] [REPL] Scene {index}/{total}: Attempt {iteration + 1} failed ({err_short})"
             )
+            if handover:
+                service, provider, client = handover
+                handover = None
+                anim_model = getattr(getattr(service, "roles", None), "animation", None) or provider
+                _write_job_log(job_id, "tier_handover", {"scene": index, "stage": "compile",
+                                                         "reason": err_short, "to": anim_model})
+                update_job_status(
+                    job_id, meta={"scene": index, "handover_model": anim_model},
+                    message=(f"[INFO] [HANDOVER] Scene {index}/{total}: compile failed on the "
+                             f"first tier; repairing with {anim_model}"),
+                )
             repair_error = compile_error
             if is_timeout:
                 repair_error = f"{compile_error}\n\n{_TIMEOUT_REPAIR_DIRECTIVE}"
@@ -1460,6 +1624,7 @@ def _render_scene(
     escalation_service=None,
     compile_scheduler: Optional[RenderScheduler] = None,
     reuse_job_artifact: bool = False,
+    handover=None,
 ):
     """Generate + compile one scene (storyboard-directed) with QA + one visual repair.
 
@@ -1536,6 +1701,7 @@ def _render_scene(
         curriculum_profile=curriculum_profile,
         language=language,
         compile_scheduler=compile_scheduler,
+        handover=handover,
     )
     if not (video_path and os.path.exists(video_path)):
         if failure_info:
@@ -1578,8 +1744,11 @@ def _render_scene(
                 message=(f"Scene {index}/{total} — {why}; regenerating with more "
                          f"visual quality (repair {attempt + 1}/{vcfg.visual_repair_attempts})"),
             )
+            rp_provider, rp_client = (
+                (handover[1], handover[2]) if (handover and escalation_service) else (provider, client)
+            )
             rp_video, rp_code, rp_cls, rp_failure = _generate_and_compile(
-                ws, repair_generation_service, provider, client, index, total,
+                ws, repair_generation_service, rp_provider, rp_client, index, total,
                 job_id, scene, audio_duration,
                 previous_context, storyboard_entry, global_style, ledger_summary,
                 regen_feedback=feedback,
@@ -2025,6 +2194,7 @@ def generate_rendering_workflow(job_id):
         # different policies. Explicit single-model selections never enter this
         # branch and retain their existing strict semantics.
         hybrid_services = {}
+        tier_clients = {}
         if selection.is_hybrid:
             routes = route_hybrid_scenes([plan["sb_entry"] for plan in scene_plans], selection=selection)
             for plan, route in zip(scene_plans, routes):
@@ -2035,6 +2205,11 @@ def generate_rendering_workflow(job_id):
                         policy=get_retry_policy(),
                         status=status_sink,
                         strict=False,
+                    )
+                    tier_provider = hybrid_services[route.tier].roles.provider
+                    tier_clients[route.tier] = (
+                        tier_provider,
+                        client if tier_provider == provider else build_provider_client(tier_provider),
                     )
                 route_audit = {
                     "scene": plan["index"],
@@ -2054,6 +2229,9 @@ def generate_rendering_workflow(job_id):
                 f"[INFO] [HYBRID] DeepGem routed {visual_count}/{total} scenes to "
                 "high reasoning for animation across scenes."
                 if getattr(selection, "ui_value", "") == "deepgem"
+                else f"[INFO] [HYBRID] GemTerra routed {visual_count}/{total} scenes to Terra; "
+                     f"{total - visual_count} text-light scenes start on Gemini."
+                if getattr(selection, "ui_value", "") == GEMTERRA_UI_VALUE
                 else f"[INFO] [HYBRID] Routed {visual_count}/{total} scenes to "
                      "Gemini 3.6 visual intelligence; remaining scenes use Flash-Lite."
             )
@@ -2097,6 +2275,13 @@ def generate_rendering_workflow(job_id):
             idx = plan["index"]
             route = plan.get("hybrid_route")
             scene_service = hybrid_services[route.tier] if route else service
+            scene_provider, scene_client = (
+                tier_clients.get(route.tier, (provider, client)) if route else (provider, client)
+            )
+            scene_handover = None
+            if route and route.tier == "fast" and getattr(selection, "ui_value", "") == GEMTERRA_UI_VALUE \
+                    and "visual" in hybrid_services:
+                scene_handover = (hybrid_services["visual"], *tier_clients["visual"])
             scene_model = scene_service.roles.animation
             route_meta = {}
             route_message = f"Processing scene {idx}/{total}..."
@@ -2115,7 +2300,7 @@ def generate_rendering_workflow(job_id):
                               meta={"scene": idx, "total_scenes": total, **route_meta},
                               message=route_message)
             scene_video, _ctx, report = _render_scene(
-                ws, scene_service, provider, client, idx, total, plan["scene"],
+                ws, scene_service, scene_provider, scene_client, idx, total, plan["scene"],
                 plan["previous_context"], audio_durations.get(idx),
                 bypass_scene_cache if idx != scene_retry_index else True,
                 job_id, scene_model,
@@ -2128,6 +2313,7 @@ def generate_rendering_workflow(job_id):
                     if route and route.tier == "fast"
                     else None
                 ),
+                handover=scene_handover,
                 compile_scheduler=render_scheduler,
                 reuse_job_artifact=bool(job.get("retry_count")) or (
                     scene_retry_index is not None and idx != scene_retry_index

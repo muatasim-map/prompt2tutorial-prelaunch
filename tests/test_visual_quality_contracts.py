@@ -182,10 +182,10 @@ class EvolvingScene(Scene):
     assert scene_checks.analyze_scene_code(code).uses_any_morph
 
 
-def test_default_style_has_a_polished_non_black_visual_language():
+def test_default_style_has_a_polished_pure_black_visual_language():
     style = config.DEFAULT_GLOBAL_VISUAL_STYLE.lower()
 
-    assert "charcoal" in style or "navy" in style
+    assert "#000000" in style
     assert "semantic" in style
     assert "depth" in style
     assert "pure black" in style

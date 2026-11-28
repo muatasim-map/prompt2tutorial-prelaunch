@@ -44,6 +44,7 @@ CAT_UNAVAILABLE_MODEL = "unavailable_model"
 CAT_INVALID_OUTPUT = "invalid_output"
 CAT_BAD_REQUEST = "bad_request"
 CAT_OTHER = "other"
+CAT_BUDGET = "budget_exceeded"  # per-job spend cap reached; never retried
 
 _RETRIABLE_HTTP = [408, 429, 500, 502, 503, 504]
 
@@ -234,6 +235,17 @@ class LLMService:
                 self.status(fields)
             except Exception:  # status must never break generation
                 pass
+
+    def check_budget(self) -> None:
+        """Raise CAT_BUDGET when the job's spend cap is reached.
+
+        The job's status sink may carry a ``budget_exceeded()`` callable
+        (see video_generator._make_llm_status); without one there is no cap.
+        """
+        guard = getattr(self.status, "budget_exceeded", None)
+        message = guard() if callable(guard) else None
+        if isinstance(message, str) and message:
+            raise LLMError(message, category=CAT_BUDGET)
 
     # -- cooldown bookkeeping ------------------------------------------- #
     def _is_cooling(self, model: str) -> bool:
@@ -494,6 +506,24 @@ class LLMService:
         return LLMResult(text=text, model=model, provider="claude",
                          input_tokens=input_tokens, output_tokens=output_tokens)
 
+    def _openai_client(self) -> Any:
+        """OpenAI-compatible client for the route's own provider."""
+        import os
+        from openai import OpenAI
+        if self.roles.provider == "deepseek":
+            api_key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY")
+            base_url = os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
+        else:  # never send an OpenAI route to DeepSeek because both keys exist
+            api_key = os.getenv("OPENAI_API_KEY")
+            base_url = os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+        return OpenAI(api_key=api_key, base_url=base_url)
+
+    def run_tools(self, **kwargs):
+        """Native tool-calling loop for ``role`` (see :mod:`llm_tools`)."""
+        from llm_tools import run_tool_loop
+
+        return run_tool_loop(self, **kwargs)
+
     def _deepseek_max_tokens(self, role: str) -> int:
         """Return a bounded output budget for a DeepSeek V4 Flash pipeline role."""
         if role == "script":
@@ -514,15 +544,7 @@ class LLMService:
     ) -> LLMResult:
         model = self.roles.for_role(role)
         if client is None:
-            import os
-            from openai import OpenAI
-            if self.roles.provider == "deepseek":
-                api_key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY")
-                base_url = os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
-            else:  # never send an OpenAI route to DeepSeek because both keys exist
-                api_key = os.getenv("OPENAI_API_KEY")
-                base_url = os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
-            client = OpenAI(api_key=api_key, base_url=base_url)
+            client = self._openai_client()
 
         active_provider = self.roles.provider
         self._emit(provider=active_provider, model=model, role=role, note=f"using {model}")
@@ -658,6 +680,7 @@ class LLMService:
         response_schema: Any = None,
     ) -> LLMResult:
         """Generate text for ``role`` using the configured provider."""
+        self.check_budget()
         if provider == "gemini":
             result = self._generate_gemini(role, system, prompt, response_schema)
         elif provider == "claude":

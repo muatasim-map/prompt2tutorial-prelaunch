@@ -656,6 +656,9 @@ For EACH scene produce a storyboard entry with these fields:
                      teaches more than novelty)
 - composition       (how the frame is laid out)
 - primary_objects   (list of the main on-screen objects)
+- must_show         (2-4 short labels that MUST be visible on screen because the
+                     narration depends on them, e.g. ["gravity vector", "normal force"];
+                     the scene coder's layout check verifies each appears as visible text)
 - primary_motion    (the main transformation/animation the viewer sees)
 - color_role        (how color carries meaning, within the palette)
 - camera_plan       (optional; use null by default, meaning the camera stays fixed.
@@ -669,7 +672,7 @@ For EACH scene produce a storyboard entry with these fields:
 - transition_from_prev (how this scene grows out of the previous scene)
 - on_screen_text    (optional; only short labels that must appear, else null)
 - anti_repetition_notes (explicitly how this scene differs from earlier scenes)
-- visual_complexity (low | medium | high — match the narration length)
+- visual_complexity (low | medium | high — match the narration length; use low ONLY for a title, summary or label-led scene with one or two simple shapes; a tiling, graph, formula, number line, 3D view or three or more labelled objects is medium or high)
 - dimension        (2d | 2.5d | 3d — see DIMENSIONALITY below; default 2d)
 - primary_domain_tag    (EXACTLY ONE tag — see DOMAIN TAGS below)
 - secondary_domain_tags (list of 0-3 further tags, or [] — see DOMAIN TAGS below)

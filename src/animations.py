@@ -305,8 +305,8 @@ def estimate_script_seconds(
 def validate_duration_seconds(
     estimated: float,
     target_duration: int,
-    min_ratio: float = 0.90,
-    max_ratio: float = 1.15,
+    min_ratio: float = 0.92,
+    max_ratio: float = 1.05,
     source: str = "Script",
     language: str = "en",
 ) -> float:
@@ -329,8 +329,8 @@ def validate_duration_seconds(
 def validate_script_duration(
     scenes: List[dict],
     target_duration: int,
-    min_ratio: float = 0.90,
-    max_ratio: float = 1.15,
+    min_ratio: float = 0.92,
+    max_ratio: float = 1.05,
     language: str = "en",
     tts_rate: Optional[str] = None,
 ) -> float:
@@ -418,8 +418,8 @@ def _enforce_target_duration(
     client: Any,
     target_duration: int,
     status: StatusCallback = None,
-    min_ratio: float = 0.90,
-    max_ratio: float = 1.15,
+    min_ratio: float = 0.92,
+    max_ratio: float = 1.05,
     explanation_mode: str = "general",
     curriculum_profile: str = "general",
     language: str = "en",
