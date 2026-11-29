@@ -379,10 +379,23 @@ def _build_length_repair_prompt(
         if json_object else 'a JSON array of scene objects'
     )
 
+    gap_line = ""
+    if estimated < target_duration and scenes:
+        counts = [len(str(sc.get("text", "")).split()) for sc in scenes]
+        avg = max(10, round(sum(counts) / len(counts)))
+        missing = round((target_duration - estimated) * TTS_WORDS_PER_SECOND)
+        extra = max(1, round(missing / avg))
+        gap_line = (
+            f"\nGAP: about {missing} words are missing. Models usually fail to reach the length by "
+            f"stretching sentences, so ADD about {extra} new scene(s) of roughly {avg} words each "
+            f"(a new example, a consequence, a misconception or a recap), keep every existing "
+            f"scene, and return {len(scenes) + extra} scenes in total.\n"
+        )
+
     return f"""Your script for "{topic_name}" is {direction}.
 
 MEASURED: about {estimated:.0f} seconds of narration.
-REQUIRED: about {target_duration} seconds ({p['total_words']} words total).
+REQUIRED: about {target_duration} seconds ({p['total_words']} words total).{gap_line}
 
 {profile_guidance}
 

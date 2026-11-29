@@ -94,8 +94,9 @@ def test_cost_audit_control_is_a_real_keyboard_accessible_button():
     assert 'id="meta-cost-badge"' in HTML
 
 
-def test_deepgem_is_the_default_recommended_model_policy():
-    assert '<option value="deepgem" selected>DeepGem (Recommended)</option>' in HTML
+def test_flash_lite_medium_is_the_default_model_and_two_minutes_the_default_length():
+    assert '<option value="flash-lite-medium" selected>' in HTML
+    assert '<option value="120" selected>' in HTML
     assert 'id="llm-select-help"' in HTML
     assert 'aria-describedby="llm-select-help"' in HTML
     assert "HYBRID_MODE_DESCRIPTION" in JS

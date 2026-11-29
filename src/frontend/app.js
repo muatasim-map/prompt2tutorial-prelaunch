@@ -253,6 +253,8 @@ function updateModelDescription() {
     const help = document.getElementById('llm-select-help');
     if (!llmSelect || !help) return;
     help.textContent = MODEL_DESCRIPTIONS[llmSelect.value] || HYBRID_MODE_DESCRIPTION;
+    const hybridGroup = document.getElementById('hybrid-group');
+    if (hybridGroup) hybridGroup.classList.toggle('hidden', llmSelect.value !== 'hybrid');
 }
 
 if (llmSelect) {
@@ -428,14 +430,18 @@ videoForm.addEventListener('submit', async (e) => {
             body: JSON.stringify({
                 topic: topic,
                 llm_provider: llmSelect.value,
+                ...(llmSelect.value === 'hybrid' ? {
+                    story_model: document.getElementById('story-model-select').value,
+                    coder_model: document.getElementById('coder-model-select').value
+                } : {}),
                 enable_tts: ttsToggle.checked,
                 tts_provider: ttsProviderSelect.value,
                 tts_voice: ttsVoiceSelect.value,
                 language: languageSelect ? languageSelect.value : 'en',
                 tts_rate: rateStr,
-                bypass_cache: bypassCacheCheckbox ? bypassCacheCheckbox.checked : false,
-                bypass_scene_cache: bypassSceneCacheCheckbox ? bypassSceneCacheCheckbox.checked : false,
-                target_duration: durationSelect ? parseInt(durationSelect.value) : 60,
+                bypass_cache: bypassCacheCheckbox ? bypassCacheCheckbox.checked : true,
+                bypass_scene_cache: bypassSceneCacheCheckbox ? bypassSceneCacheCheckbox.checked : true,
+                target_duration: durationSelect ? parseInt(durationSelect.value) : 120,
                 explanation_mode: explanationModeSelect ? explanationModeSelect.value : 'general',
                 curriculum_profile: curriculumProfileSelect ? curriculumProfileSelect.value : 'general'
             })

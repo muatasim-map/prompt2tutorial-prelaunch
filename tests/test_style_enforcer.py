@@ -65,3 +65,23 @@ def test_broken_code_is_returned_unchanged():
     code = "def f(:\n  x = '#123456'\n"
     out, report = enforce_style(code)
     assert out == code or report.get("color_swaps") == []
+
+
+def test_dim_small_text_is_brightened_but_big_decorative_glyphs_stay():
+    from style_enforcer import brighten_dim_text
+
+    code = (
+        "a = Text('Perpetual dark', font_size=24, color=TEXT_COLOR).set_opacity(.5)\n"
+        "b = Text('Oceans', font_size=26, color=SUBJECT_DEEP)\n"
+        "c = Text('?', font_size=74, color=TEXT_COLOR).set_opacity(.28)\n"
+        "d = Text('ok', font_size=26, color=TEXT_COLOR).set_opacity(.9)\n"
+        "e = Circle(color=SUBJECT_DEEP).set_opacity(.3)\n"
+    )
+    out, notes = brighten_dim_text(code)
+    lines = out.splitlines()
+    assert ".set_opacity(0.75)" in lines[0]
+    assert "color=TEXT_COLOR" in lines[1]
+    assert lines[2] == code.splitlines()[2]
+    assert lines[3] == code.splitlines()[3]
+    assert lines[4] == code.splitlines()[4]
+    assert len(notes) == 2

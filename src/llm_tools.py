@@ -181,13 +181,19 @@ class _GeminiAdapter:
         self.types, self.service, self.model, self.role = types, service, model, role
         self.client = service._client()
         self.contents: List[Any] = [types.Content(role="user", parts=[types.Part(text=prompt)])]
-        self.config = types.GenerateContentConfig(
+        config_kwargs = dict(
             system_instruction=system,
             tools=[types.Tool(function_declarations=[
                 types.FunctionDeclaration(name=t.name, description=t.description,
                                           parameters_json_schema=t.parameters) for t in tools])],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
+        thinking = service.roles.effort_for(role)
+        if thinking:
+            from llm_service import gemini_thinking_config
+
+            config_kwargs["thinking_config"] = gemini_thinking_config(thinking)
+        self.config = types.GenerateContentConfig(**config_kwargs)
 
     def step(self):
         response = _with_retry(

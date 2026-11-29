@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from config import resolve_model_roles
+from config import ModelRoles
 from llm_service import CAT_BUDGET, LLMError, LLMService
 from llm_tools import ToolSpec, run_tool_loop
 from scene_tools import TOOL_SPECS, SceneToolbox
@@ -51,7 +51,11 @@ class _Client:
 def deepseek(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
     events = []
-    svc = LLMService(resolve_model_roles("deepseek"), status=events.append)
+    svc = LLMService(ModelRoles(
+        provider="deepseek", script="deepseek-flash", storyboard="deepseek-flash",
+        animation="deepseek-flash", repair="deepseek-flash", fallback=None,
+        script_effort="high", storyboard_effort="high", animation_effort="high",
+        repair_effort="high"), status=events.append)
     svc.events = events
     return svc
 
@@ -190,6 +194,7 @@ def test_submit_accepts_only_compiling_code(tmp_path):
     text, accepted = bad.submit(GOOD, "Demo")
     assert not accepted and "NameError" in text and "L5:" in text
     good = _toolbox(tmp_path)
+    good.submit_refusals = 99  # layout gate has its own test
     text, accepted = good.submit(GOOD, "Demo")
     assert accepted and good.last_submit["class_name"] == "Demo"
     assert "Gravity" in good.ending_summary()
@@ -226,7 +231,11 @@ class _Svc:
 
     def run_tools(self, **kw):
         self.calls.append(("tools", kw["system"], kw["prompt"]))
-        kw["execute"]("submit", {"code": GOOD, "class_name": "Demo"}) if self.loop_result == "submit" else None
+        if self.loop_result == "submit":
+            kw["execute"]("check_layout", {"code": GOOD})
+            for _ in range(3):  # a refusal from the layout gate is retried, as a model would
+                if kw["execute"]("submit", {"code": GOOD, "class_name": "Demo"})[1]:
+                    break
         return SimpleNamespace(stop_reason="submitted" if self.loop_result == "submit" else "error",
                                rounds=2, calls=[], model="m", error=None if self.loop_result == "submit" else "x",
                                input_tokens=1, output_tokens=1)
@@ -275,3 +284,21 @@ def test_tool_calling_can_be_switched_off(monkeypatch, tmp_path):
     svc = _Svc("submit", json.dumps({"content": GOOD, "class_name": "Demo"}))
     mg.generate_manim_code(svc, "n", "a", 1, "deepseek", tool_workdir=str(tmp_path))
     assert [c[0] for c in svc.calls] == ["one_shot"]
+
+
+def test_submit_waits_for_a_passing_layout_check_but_never_forever(tmp_path, monkeypatch):
+    import scene_tools
+
+    box = scene_tools.SceneToolbox.__new__(scene_tools.SceneToolbox)
+    box.probes, box.best_compiled, box.last_report, box.last_submit, box.submit_refusals = 1, None, None, None, 0
+    ok = {"ok": True, "class_name": "S"}
+    monkeypatch.setattr(box, "probe", lambda code, cls=None: (ok, code, None))
+    code = "class S: pass"
+    assert box.submit(code, "S")[1] is False          # never layout-checked
+    key = scene_tools.hashlib.sha1(code.encode()).hexdigest()
+    box._layout_seen()[key] = 2                        # checked, still has issues
+    assert box.submit(code, "S")[1] is False
+    assert box.submit(code, "S")[1] is True            # refusal cap reached
+    box.submit_refusals = 0
+    box._layout_seen()[key] = 0                        # PASS
+    assert box.submit(code, "S")[1] is True

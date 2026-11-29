@@ -3,13 +3,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from config import OPENAI_CHOICES
+from config import HYBRID_MODELS, SINGLE_MODELS
 from llm_service import _safe_error_message, provider_model_id
 
 
 def test_openai_routing_prefix_is_stripped_for_direct_api():
     # Job 6985e3a3: OpenAI rejected "openai/gpt-6-luna" as "Invalid model ID".
-    for model, _effort in OPENAI_CHOICES.values():
+    openai_models = [spec.model for spec in (*SINGLE_MODELS.values(), *HYBRID_MODELS.values())
+                     if spec.provider == "openai"]
+    assert openai_models
+    for model in openai_models:
         assert "/" not in provider_model_id("openai", model)
     assert provider_model_id("openai", "openai/gpt-6-luna") == "gpt-6-luna"
     assert provider_model_id("openai", "gpt-6-luna") == "gpt-6-luna"

@@ -39,6 +39,7 @@ FREEZE_FLAG_SECONDS = 1.5          # frozen tail worth reporting
 MAX_PROBES = 6                     # real compiles per scene
 PROBE_TIMEOUT = 90
 MAX_ISSUES = 6
+MAX_SUBMIT_REFUSALS = 2            # layout gate: refuse submit at most this often
 
 _CODE_PARAM = {
     "type": "object",
@@ -71,7 +72,8 @@ TOOL_INSTRUCTIONS = """TOOLS (the runner executes them; they only report measure
 - check_timing(code): real motion seconds vs the narration, and any frozen tail.
 - submit(code, class_name): the final answer.
 Workflow: write the scene, call check_layout and check_timing on it (they also compile it),
-fix what they report, then call submit. Do not put the code in plain text. At most
+fix what they report, then run check_layout again on the FIXED code: submit is refused
+until check_layout prints PASS for that exact code. Do not put the code in plain text. At most
 {rounds} rounds; submit before the last one. The runner pads any time left after your
 last motion with a still frame, so spread your animation across the narration instead."""
 
@@ -134,6 +136,7 @@ class SceneToolbox:
         self._cache: Dict[str, dict] = {}
         self.probes = 0
         self.last_submit: Optional[dict] = None
+        self.submit_refusals = 0
         self.best_compiled: Optional[dict] = None  # last code that compiled
         self.last_report: Optional[dict] = None
 
@@ -298,6 +301,7 @@ class SceneToolbox:
                     "use FadeOut/FadeIn or TransformMatchingShapes for related labels.")
         except Exception:
             pass
+        self._layout_seen()[hashlib.sha1(code.encode("utf-8")).hexdigest()] = len(issues)
         if not issues:
             return "PASS: no overlaps, nothing outside the safe frame, text sizes fine."
         return f"{len(issues)} issue(s):\n- " + "\n- ".join(issues)
@@ -330,12 +334,28 @@ class SceneToolbox:
             lines.append("No narration length known; no frozen-tail check.")
         return "\n".join(lines)
 
+    def _layout_seen(self) -> dict:
+        if not hasattr(self, "_layout_results"):
+            self._layout_results = {}
+        return self._layout_results
+
     def submit(self, code: str, class_name: str) -> Tuple[str, bool]:
         report, styled, early = self.probe(code, class_name or None)
         if early:
             return "REJECTED: " + early, False
         if not report.get("ok"):
             return "REJECTED: " + self._error_text(report, styled).rstrip(), False
+        # Layout gate: only code whose exact version passed check_layout is
+        # accepted, but never more than MAX_SUBMIT_REFUSALS refusals, and not
+        # once the probe budget is spent (the scene must still ship).
+        seen = self._layout_seen()
+        issues = seen.get(hashlib.sha1(styled.encode("utf-8")).hexdigest())
+        if issues != 0 and self.submit_refusals < MAX_SUBMIT_REFUSALS and self.probes < MAX_PROBES:
+            self.submit_refusals += 1
+            why = ("this exact code has not been through check_layout" if issues is None
+                   else f"check_layout still reports {issues} issue(s) for this exact code")
+            return (f"REJECTED: {why}. Fix the issues, call check_layout on the final code, and "
+                    "submit only when it prints PASS."), False
         self.last_submit = {"content": styled, "class_name": report.get("class_name") or class_name}
         self.last_report = report
         return "ACCEPTED", True

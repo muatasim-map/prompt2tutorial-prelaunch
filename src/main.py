@@ -25,7 +25,17 @@ from learning_profiles import (
     normalize_explanation_mode,
 )
 from language_config import normalize_language
-from config import MAX_TOPIC_CHARS
+from config import (
+    DEFAULT_DURATION_SECONDS,
+    DEFAULT_MODEL,
+    HYBRID_UI_VALUE,
+    MAX_TOPIC_CHARS,
+    ProviderUnavailableError,
+    UnknownModelError,
+    hybrid_value,
+    resolve_model_selection,
+    supported_model_values,
+)
 
 # Get absolute path to frontend directory
 FRONTEND_DIR = Path(__file__).parent / 'frontend'
@@ -129,14 +139,26 @@ def generate_video():
                 build=info,
             )
 
-        llm_provider = data.get('llm_provider', 'auto')
+        llm_provider = str(data.get('llm_provider') or DEFAULT_MODEL).strip().lower()
+        if llm_provider == HYBRID_UI_VALUE:
+            llm_provider = hybrid_value(
+                str(data.get('story_model') or '').strip().lower(),
+                str(data.get('coder_model') or '').strip().lower(),
+            )
+        try:
+            resolve_model_selection(llm_provider)
+        except UnknownModelError as exc:
+            return _error_response(str(exc), 400, 'invalid_request', field='llm_provider',
+                                   supported=supported_model_values())
+        except ProviderUnavailableError as exc:
+            return _error_response(str(exc), 503, 'unavailable_model', field='llm_provider')
         enable_tts = data.get('enable_tts', True)
         tts_provider = data.get('tts_provider')
         tts_voice = data.get('tts_voice')
         tts_rate = data.get('tts_rate')
-        bypass_cache = data.get('bypass_cache', False)
-        bypass_scene_cache = data.get('bypass_scene_cache', False)
-        target_duration = data.get('target_duration', 60)
+        bypass_cache = data.get('bypass_cache', True)
+        bypass_scene_cache = data.get('bypass_scene_cache', True)
+        target_duration = data.get('target_duration', DEFAULT_DURATION_SECONDS)
         language = normalize_language(data.get('language'))
 
         try:

@@ -152,6 +152,51 @@ def snap_colors(code: str) -> Tuple[str, List[Tuple[str, str]]]:
     return code, swaps
 
 
+_TEXT_CALL_RE = re.compile(r"\b(?:Text|Paragraph|MarkupText|math_label|MathLabel)\s*\(")
+_DEEP_COLOR_RE = re.compile(r"(color\s*=\s*)(?:[A-Z][A-Z0-9_]*_DEEP|ManimColor\(\s*['\"](#[0-9a-fA-F]{6})['\"]\s*\)|['\"](#[0-9a-fA-F]{6})['\"])")
+_SET_OPACITY_RE = re.compile(r"\.set_opacity\(\s*(0?\.\d+)\s*\)")
+_FONT_SIZE_RE = re.compile(r"font_size\s*=\s*(\d+)")
+MIN_TEXT_LUMINANCE = 0.45
+MIN_TEXT_OPACITY = 0.75
+BIG_TEXT_SIZE = 60                 # decorative glyphs (a big "?") may stay faint
+
+
+def _luminance(hex_code: str) -> float:
+    r, g, b = _rgb(hex_code)
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+
+
+def brighten_dim_text(code: str) -> Tuple[str, List[str]]:
+    """Make small text readable on black: no deep/dark text colour, no faint opacity.
+
+    Works line by line on Text/Paragraph/MarkupText/math_label creations. Large
+    decorative glyphs (font_size >= 60) are left alone. Returns (code, notes).
+    """
+    notes: List[str] = []
+    out = []
+    for line in code.splitlines(keepends=True):
+        if _TEXT_CALL_RE.search(line):
+            size = _FONT_SIZE_RE.search(line)
+            if not (size and int(size.group(1)) >= BIG_TEXT_SIZE):
+                def _color(m):
+                    hex_code = m.group(2) or m.group(3)
+                    if hex_code and _luminance(hex_code) >= MIN_TEXT_LUMINANCE:
+                        return m.group(0)
+                    notes.append(f"text colour {hex_code or 'DEEP'} -> TEXT_COLOR")
+                    return f'{m.group(1)}TEXT_COLOR'
+
+                def _opacity(m):
+                    if float(m.group(1)) >= MIN_TEXT_OPACITY:
+                        return m.group(0)
+                    notes.append(f"text opacity {m.group(1)} -> {MIN_TEXT_OPACITY}")
+                    return f".set_opacity({MIN_TEXT_OPACITY})"
+
+                line = _DEEP_COLOR_RE.sub(_color, line)
+                line = _SET_OPACITY_RE.sub(_opacity, line)
+        out.append(line)
+    return "".join(out), notes
+
+
 def enforce_style(code: str) -> Tuple[str, dict]:
     """Apply black background and palette snapping. Returns (code, report)."""
     if not code:
@@ -159,9 +204,10 @@ def enforce_style(code: str) -> Tuple[str, dict]:
     try:
         code, bg_changes = enforce_black_background(code)
         code, swaps = snap_colors(code)
+        code, dim_notes = brighten_dim_text(code)
     except Exception:  # pragma: no cover - style must never cost a scene
         return code, {"background_rewrites": 0, "color_swaps": [], "error": True}
-    return code, {"background_rewrites": bg_changes, "color_swaps": swaps}
+    return code, {"background_rewrites": bg_changes, "color_swaps": swaps, "dim_text_fixes": dim_notes}
 
 
 def palette_prompt_lines(families: Iterable = None) -> str:
@@ -178,5 +224,5 @@ def palette_prompt_lines(families: Iterable = None) -> str:
 
 __all__ = [
     "DEFAULT_SCENE_BACKGROUND", "enforce_black_background", "enforce_style",
-    "nearest_palette_color", "palette_prompt_lines", "snap_colors",
+    "brighten_dim_text", "nearest_palette_color", "palette_prompt_lines", "snap_colors",
 ]

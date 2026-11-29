@@ -41,13 +41,19 @@ def test_visible_model_values_are_canonical_backend_selections(monkeypatch):
     for key in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
         monkeypatch.setenv(key, "test-key")
     values = _select_values("llm-select")
-    assert "deepgem" in values  # the recommended default stays offered
+    assert values == [
+        "flash-lite-medium", "flash-lite-high", "sol-low", "terra-low",
+        "luna-low", "luna-medium", "hybrid",
+    ]
+    assert values[0] == config.DEFAULT_MODEL
+    assert _select_values("story-model-select") == ["flash-lite", "terra", "sol", "luna"]
+    assert _select_values("coder-model-select") == ["flash-lite", "terra", "sol", "luna"]
     for value in values:
+        if value == "hybrid":
+            value = config.hybrid_value("flash-lite", "terra")
         selection = config.resolve_model_selection(value)
         assert selection.ui_value == value
         assert selection.roles.script and selection.roles.animation and selection.roles.repair
-    for value in ("solgem", "terragem", "solterra", "terrasol"):
-        assert value in values
 
 
 def test_model_description_config_matches_visible_model_values():
@@ -55,17 +61,19 @@ def test_model_description_config_matches_visible_model_values():
         assert re.search(rf"(?:^|\n)\s*['\"]?{re.escape(value)}['\"]?:", UI_CONFIG)
 
 
-def test_canonical_gemini_options_use_the_selected_model_for_every_role(monkeypatch):
+def test_flash_lite_options_use_flash_lite_for_every_role(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    for value, expected in (
-        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
-        ("gemini-3.6-flash", "gemini-3.6-flash"),
-    ):
+    for value, level in (("flash-lite-medium", "medium"), ("flash-lite-high", "high")):
         selection = config.resolve_model_selection(value)
         assert selection.provider == "gemini"
-        assert all(selection.model_for(role) == expected for role in (
-            "script", "storyboard", "animation", "repair",
-        ))
+        for role in ("script", "storyboard", "animation", "repair"):
+            assert selection.model_for(role) == "gemini-3.5-flash-lite"
+            assert selection.effort_for(role) == level
+
+
+def test_hybrid_pickers_are_sent_only_for_hybrid():
+    assert "story_model: document.getElementById('story-model-select').value" in JS
+    assert "llmSelect.value === 'hybrid'" in JS
 
 
 def test_voice_selection_remains_language_authoritative():

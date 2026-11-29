@@ -280,23 +280,39 @@
                             </label>
                             <div class="select-wrapper">
                                 <select id="llm-select" class="form-select" aria-describedby="llm-select-help">
-                                    <option value="deepgem" selected>DeepGem (Recommended)</option>
-                                    <option value="deepseek-flash-high">DeepSeek V4.1 Flash 1017 High</option>
-                                    <option value="terra-low">GPT-6.1 Terra Low</option>
-                                    <option value="terra-medium">GPT-6.1 Terra Medium</option>
+                                    <option value="flash-lite-medium" selected>Gemini 3.5 Flash Lite Medium (Default)</option>
+                                    <option value="flash-lite-high">Gemini 3.5 Flash Lite High</option>
                                     <option value="sol-low">GPT-6.2 Sol Low</option>
-                                    <option value="luna-high">GPT-6 Luna High</option>
-                                    <option value="terragem">TerraGem</option>
-                                    <option value="solgem">SolGem</option>
-                                    <option value="gemterra">GemTerra</option>
-                                    <option value="solterra">SolTerra</option>
-                                    <option value="terrasol">TerraSol</option>
-                                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+                                    <option value="terra-low">GPT-6.1 Terra Low</option>
+                                    <option value="luna-low">GPT-6 Luna Low</option>
+                                    <option value="luna-medium">GPT-6 Luna Medium</option>
+                                    <option value="hybrid">Hybrid (choose story + coder)</option>
                                 </select>
                             </div>
                             <p id="llm-select-help" class="field-help">
-                                Gemini directs the visual storyboard; DeepSeek builds 2D and spatial scenes with dimension-aware routing.
+                                Fast and cheap. Gemini 3.5 Flash Lite with medium thinking runs every stage.
                             </p>
+                        </div>
+
+                        <div class="form-group hidden" id="hybrid-group">
+                            <label for="story-model-select" class="form-label"><span>Story model (script + storyboard)</span></label>
+                            <div class="select-wrapper">
+                                <select id="story-model-select" class="form-select">
+                                    <option value="flash-lite" selected>Gemini 3.5 Flash Lite (medium)</option>
+                                    <option value="terra">GPT-6.1 Terra (low)</option>
+                                    <option value="sol">GPT-6.2 Sol (low)</option>
+                                    <option value="luna">GPT-6 Luna (low)</option>
+                                </select>
+                            </div>
+                            <label for="coder-model-select" class="form-label"><span>Manim coding model</span></label>
+                            <div class="select-wrapper">
+                                <select id="coder-model-select" class="form-select">
+                                    <option value="flash-lite">Gemini 3.5 Flash Lite (medium)</option>
+                                    <option value="terra" selected>GPT-6.1 Terra (low)</option>
+                                    <option value="sol">GPT-6.2 Sol (low)</option>
+                                    <option value="luna">GPT-6 Luna (low)</option>
+                                </select>
+                            </div>
                         </div>
 
                         <div class="form-group">
@@ -310,8 +326,8 @@
                             <div class="select-wrapper">
                                 <select id="duration-select" class="form-select">
                                     <option value="30">30 Seconds (Quick Overview)</option>
-                                    <option value="60" selected>1 Minute (Standard Lesson)</option>
-                                    <option value="120">2 Minutes (In-Depth Explanation)</option>
+                                    <option value="60">1 Minute (Standard Lesson)</option>
+                                    <option value="120" selected>2 Minutes (In-Depth Explanation)</option>
                                     <option value="180">3 Minutes (Comprehensive Masterclass)</option>
                                 </select>
                             </div>
