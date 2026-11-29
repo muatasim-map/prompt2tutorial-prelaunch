@@ -98,6 +98,9 @@ Automatic educational video generator using AI and Manim. Converts any topic int
 - **Scene-level visual repair** — a blank render regenerates only that one scene
   (configurable, default 1 attempt); the rest of the video is untouched.
 - **Multi-LLM Support** with automatic fallback (Gemini, Claude, OpenAI)
+- **Model menu**: Gemini 3.5 Flash Lite medium (default) and high, GPT-6.2 Sol low, GPT-6.1 Terra low,
+  GPT-6 Luna low and medium, and a hybrid where one model writes the script and storyboard and another
+  writes the scenes. Defaults are a 2 minute lesson with caches bypassed.
 - **First-class Gemini support** with role-based model routing (a fast model for
   scripts, a high-quality model for storyboard + Manim animation code)
 - **Resilient Gemini calls**: SDK-native exponential backoff + jitter, per-model
